@@ -13,7 +13,7 @@ Kalan alacağını kendisi hesaplar.
 > Ekran görüntülerindeki bütün kayıtlar uydurma örnek verilerdir.
 
 > **Yeni: Faturalar Gmail'den kendiliğinden gelsin, Claude gerekmeden.**
-> Halcinin e-postayla gönderdiği e-faturalar artık hasat tablosuna kendiliğinden eklenebiliyor. Bunun için kendi Google hesabına bir kere küçük bir "köprü" kurman yeterli. Kod bilmene gerek yok.
+> Halcinin e-postayla gönderdiği e-faturalar artık hasat tablosuna kendiliğinden eklenebiliyor ([neler değişti?](YENILIKLER.md)). Bunun için kendi Google hesabına bir kere küçük bir "köprü" kurman yeterli. Kod bilmene gerek yok.
 > 👉 **[Adım adım resimli tarif: Gmail köprüsü](GMAIL-KOPRUSU.md)**
 
 ## Ne işe yarar?
@@ -110,6 +110,7 @@ Claude içinde açarsan Gmail'e Claude'un bağlayıcısıyla bağlanır (köprü
 | `seed.js` | Boş başlangıç kaydı |
 | `sw.js` | İnternet yokken de açılması için |
 | `manifest.webmanifest`, `icons/` | Ana ekrana eklenince adı ve simgesi |
+| `YENILIKLER.md` | Uygulamaya eklenen yenilikler |
 | `GMAIL-KOPRUSU.md` | Gmail köprüsünün adım adım kurulum tarifi |
 | `ekranlar/` | Bu sayfadaki görseller |
 
