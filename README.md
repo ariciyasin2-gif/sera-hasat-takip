@@ -56,14 +56,30 @@ Uygulama tek bir web sayfasıdır. Kurulacak bir şey yok. İki yolu var:
 
 Bu yolda kayıtların **sadece o telefonda** durur. Telefon değişir ya da bozulursa kaybolmasın diye **Menü → Telefona yedek al** ile sık sık yedek al.
 
-### 2. Claude içinde
+### 2. Claude içinde (otomatik fatura ve bulut yedeği için)
 
-Dosyaları claude.ai'de Claude'a verip "bunu yapıt (artifact) olarak yayınla" diyebilirsin.
-Bu yolda şu özellikler de çalışır (her biri için uygulama senden izin ister):
+Faturaların Gmail'den kendiliğinden gelmesini istiyorsan uygulamayı Claude içinde açman gerekir.
+Gmail'e bağlanma işini Claude yapar, bu yüzden bu özellik sadece orada çalışır.
 
-- Kayıtlar bulutta saklanır, her gün otomatik yedeklenir.
-- Gmail'e gelen e-faturalar kendiliğinden okunur ve hasat tablosuna eklenir. Bunun için Ayarlar'a halcinin vergi numarasını yazman gerekir.
-- Her gün Google Drive'a bir yedek, haftada bir Excel tablosu gider.
+**Bir kere yapılacaklar:**
+
+1. claude.ai'de bir hesap aç ya da hesabına gir.
+2. **Ayarlar → Bağlayıcılar** (Connectors) bölümünden **Gmail**'i bağla. Drive'a yedek istiyorsan **Google Drive**'ı da bağla.
+3. Bu sayfanın üstündeki yeşil **Code** düğmesinden **Download ZIP** ile dosyaları indir.
+4. Claude'da yeni bir sohbet aç, ZIP dosyasını ekle ve şunu yaz:
+   > Bu klasördeki uygulamayı bir yapıt (artifact) olarak yayınla. Veritabanı, dosya indirme, Gmail (search_threads, get_thread, get_message) ve Google Drive (search_files, create_file) izinlerini aç.
+5. Claude sana bir bağlantı verir. Uygulama artık o bağlantıda açılır. Telefonda Safari'de açıp **Paylaş → Ana Ekrana Ekle** diyebilirsin.
+6. Uygulama ilk açılışta Gmail ve Drive için izin ister, **izin ver**.
+7. **Menü → Ayarlar**'da halcinin vergi numarasını yaz. İstersen faturayı gönderen e-posta adresini de yaz.
+
+**Sonrası kendiliğinden işler:**
+
+- Uygulama açılınca Gmail'e bakar. Yeni fatura varsa hasat tablosuna ekler, kesintilerini kontrol eder.
+- Uygulama açık kaldıkça ya da telefonda ona geri döndüğünde yeniden bakar (en sık 30 dakikada bir).
+- Hemen bakmasını istersen Hasat sayfasındaki **Gmail'den kontrol et** düğmesine dokun.
+- Kayıtlar bulutta saklanır, her gün otomatik yedeklenir. Drive bağlıysa her gün oraya da bir yedek gider.
+
+> Claude'un bağlayıcıları ve yapıt özellikleri hesap türüne göre değişebilir. Bir izin çıkmazsa claude.ai'deki Ayarlar sayfasına bak.
 
 ## E-fatura okuma nasıl çalışır?
 

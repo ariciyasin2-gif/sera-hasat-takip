@@ -281,6 +281,12 @@ async function gmailCheck(manual) {
   } catch (e) { status('Kayıtlar bu cihazda'); }
 })();
 
+/* Uygulama açık kaldıkça Gmail'e kendiliğinden yeniden bakar (en sık 30 dakikada bir); telefona geri dönünce de bakar */
+if (hasClaude) {
+  setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false); }, 5 * 60e3);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
+}
+
 function AREA() { return String(ST().area || '').trim(); }
 function DON() { return Number(ST().donum) || 0; }
 const season = () => S.seasons.find(s => s.id === S.active) || S.seasons[0];
