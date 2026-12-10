@@ -67,7 +67,10 @@ Bu yolda şu özellikler de çalışır (her biri için uygulama senden izin ist
 
 ## E-fatura okuma nasıl çalışır?
 
-- Uygulama Gmail'de son iki haftanın XML ekli e-postalarını arar.
+- Uygulama Gmail'de XML ekli e-postaları arar. Nereye bakacağını **Ayarlar**'dan sen belirlersin:
+  - Faturayı gönderen e-posta adresi (birden çok adresi virgülle ayırabilirsin)
+  - Konu başlığında geçen bir kelime
+  - Kaç gün geriye bakılacağı (boş bırakırsan 14 gün)
 - Faturadaki vergi numarası Ayarlar'daki halcininkiyle aynıysa fatura hasat tablosuna eklenir. İkinci alıcınınkiyle aynıysa ayrı sayfaya gider. Diğer faturalara dokunmaz.
 - Fatura, aynı fiyat ve aynı kiloda elle girdiğin bir hasatla eşleşirse ona bağlanır. Eşleşmezse yeni hasat olarak eklenir.
 - Faturada başka ürün satırları da varsa, sadece senin ürününün satırları hasat tablosuna girer.

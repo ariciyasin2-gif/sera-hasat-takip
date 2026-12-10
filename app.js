@@ -167,7 +167,10 @@ const invOf = id => S.invoices.find(i => i.added === id || (i.links || []).some(
 
 
 /* ---------- Gmail: uygulama e-faturaları kendisi çeker (yalnızca Claude içinde) ---------- */
-const GM = 'Gmail', GQ = 'has:attachment filename:xml newer_than:14d', GKEY = 'seraTakip.gmail';
+const GM = 'Gmail', GKEY = 'seraTakip.gmail';
+/* Arama, Ayarlar'daki gönderen adresi, konu kelimesi ve gün sayısıyla kurulur */
+const GGUN = () => Math.min(365, Math.max(1, Math.round(Number(ST().gmailGun) || 14)));
+const GQ = () => ['has:attachment filename:xml', 'newer_than:' + GGUN() + 'd', (f => f.length > 1 ? '{' + f.join(' ') + '}' : f[0] || '')(String(ST().gmailFrom || '').split(/[\s,;]+/).filter(Boolean).map(a => 'from:' + a)), ST().gmailKonu ? 'subject:(' + String(ST().gmailKonu).replace(/[()]/g, ' ').trim() + ')' : ''].filter(Boolean).join(' ');
 let gm = {state: '', busy: false, at: null}, tReady = false;
 const gmLoad = () => { try { return JSON.parse(localStorage.getItem(GKEY)) || {} } catch (e) { return {} } };
 const gmSave = o => { try { localStorage.setItem(GKEY, JSON.stringify(o)) } catch (e) {} };
@@ -226,7 +229,7 @@ async function gmailCheck(manual) {
   gm.busy = true; gm.state = 'Gmail kontrol ediliyor…'; soft();
   const th = mem.msgs || {}; let added = 0, tAdded = 0;
   try {
-    const sr = await mcp.callTool(GM, 'search_threads', {query: GQ, view: 'THREAD_VIEW_IDS_ONLY'}, {cache: false});
+    const sr = await mcp.callTool(GM, 'search_threads', {query: GQ(), view: 'THREAD_VIEW_IDS_ONLY'}, {cache: false});
     const ids = ((sr.payload && sr.payload.threads) || []).map(t => t.id);
     for (const tid of ids) {
       const r = await mcp.callTool(GM, 'get_thread', {threadId: tid, messageFormat: 'PLAIN_TEXT'}, {cache: false});
@@ -751,21 +754,27 @@ function ayarAlan() {
   <div><label for="k-don">Sera alanı (dönüm)</label><input id="k-don" inputmode="decimal" placeholder="İsteğe bağlı" value="${s.donum ? esc(plain(s.donum)) : ''}"></div></div>
   <p class="note">Kesinti, faturada brütten düşülenlerin toplam oranıdır (komisyon, KDV, stopaj…). Bilmiyorsan 12,8 ile başla, ilk faturan gelince düzeltirsin. Yeni hasatların net tutarı bu orana göre hesaplanır; eski kayıtlar değişmez.</p>
   <label for="k-area">Sera / bölüm adı</label><input id="k-area" placeholder="İsteğe bağlı, örn. 1. sera" value="${v('area')}">
-  <details${s.halciVkn || s.ayri ? ' open' : ''}><summary>E-fatura ve ikinci alıcı (isteğe bağlı)</summary>
+  <details${s.halciVkn || s.ayri || s.gmailFrom ? ' open' : ''}><summary>E-fatura ve ikinci alıcı (isteğe bağlı)</summary>
   <label for="k-hvkn">Halcinin vergi numarası</label><input id="k-hvkn" inputmode="numeric" placeholder="10 haneli vergi numarası" value="${v('halciVkn')}">
   <p class="note">Uygulama Claude içinde açıldığında, bu numarayla gelen e-faturaları Gmail'den okuyup hasat tablosuna ekler.</p>
+  <label for="k-gfrom">Faturayı gönderen e-posta adresi</label><input id="k-gfrom" type="email" inputmode="email" autocapitalize="off" placeholder="İsteğe bağlı, örn. fatura@firma.com" value="${v('gmailFrom')}">
+  <div class="row2"><div><label for="k-gkonu">Konuda geçen kelime</label><input id="k-gkonu" placeholder="İsteğe bağlı" value="${v('gmailKonu')}"></div>
+  <div><label for="k-ggun">Kaç gün geriye</label><input id="k-ggun" inputmode="numeric" placeholder="14" value="${v('gmailGun')}"></div></div>
+  <p class="note">Gmail'de sadece bu adresten gelen, konusunda bu kelime geçen e-postalara bakılır. Boş bırakırsan son günlerin XML ekli bütün e-postalarına bakılır. Birden çok adresi virgülle ayırabilirsin.</p>
   <label for="k-ayri">Ayrı tutulacak ikinci alıcı</label><input id="k-ayri" placeholder="Örn. bir kooperatif" value="${v('ayri')}">
   <label for="k-avkn">İkinci alıcının vergi numarası</label><input id="k-avkn" inputmode="numeric" placeholder="İsteğe bağlı" value="${v('ayriVkn')}">
   <p class="note">İkinci alıcının faturaları ve ondan aldığın paralar ayrı bir sayfada tutulur; hasat toplamlarına katılmaz.</p></details>`;
 }
 function ayarOku(root) {
   const g = id => root.querySelector('#' + id).value.trim(), k = parse(g('k-kes')), dn = parse(g('k-don'));
-  const hv = g('k-hvkn').replace(/\D/g, ''), av = g('k-avkn').replace(/\D/g, '');
+  const hv = g('k-hvkn').replace(/\D/g, ''), av = g('k-avkn').replace(/\D/g, ''), gf = g('k-gfrom').toLowerCase(), gg = g('k-ggun') ? parse(g('k-ggun')) : null;
   if (!(k >= 0 && k < 100)) return 'Kesinti oranını 0 ile 100 arasında yaz.';
   if (g('k-don') && !(dn > 0)) return 'Sera alanını sayı olarak yaz.';
   if (hv && !/^\d{10,11}$/.test(hv)) return 'Halcinin vergi numarası 10 (şahıssa 11) haneli olmalı.';
   if (av && !/^\d{10,11}$/.test(av)) return 'İkinci alıcının vergi numarası 10 (şahıssa 11) haneli olmalı.';
-  Object.assign(ST(), {urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av});
+  if (gf && !gf.split(/[\s,;]+/).filter(Boolean).every(a => /^[^@\s]*@?[^@\s]+\.[a-z]{2,}$/.test(a))) return 'E-posta adresini kontrol et (örn. fatura@firma.com).';
+  if (gg !== null && !(gg >= 1 && gg <= 365)) return 'Gün sayısını 1 ile 365 arasında yaz.';
+  Object.assign(ST(), {urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null});
   return '';
 }
 function vKurulum() {
