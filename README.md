@@ -12,6 +12,10 @@ Kalan alacağını kendisi hesaplar.
 
 > Ekran görüntülerindeki bütün kayıtlar uydurma örnek verilerdir.
 
+> **Yeni: Faturalar Gmail'den kendiliğinden gelsin, Claude gerekmeden.**
+> Halcinin e-postayla gönderdiği e-faturalar artık hasat tablosuna kendiliğinden eklenebiliyor. Bunun için kendi Google hesabına bir kere küçük bir "köprü" kurman yeterli. Kod bilmene gerek yok.
+> 👉 **[Adım adım resimli tarif: Gmail köprüsü](GMAIL-KOPRUSU.md)**
+
 ## Ne işe yarar?
 
 - **Hasat:** Her gün kaç kilo hasat ettiğini ve fiyatını yaz. Halci kesintisi düşülmüş net tutarı hemen görürsün.
@@ -58,24 +62,9 @@ Bu yolda kayıtların **sadece o telefonda** durur. Telefon değişir ya da bozu
 
 #### Claude olmadan Gmail'den fatura almak: Gmail köprüsü
 
-Faturaların Gmail'den kendiliğinden gelmesi için Claude şart değil. Kendi Google hesabına küçük bir kod koyarsın, uygulama faturaları oradan alır. Bir kere yapılır, 5 dakika sürer. Bilgisayardan yapmak daha kolaydır.
+Faturaların Gmail'den kendiliğinden gelmesi için Claude şart değil. Kendi Google hesabına küçük bir "köprü" kodu koyarsın, uygulama faturaları oradan alır. Bir kere yapılır, yaklaşık 10 dakika sürer, kod bilmek gerekmez.
 
-1. Uygulamada **Menü → Ayarlar → E-fatura ve ikinci alıcı** bölümünü aç. Halcinin vergi numarasını yaz.
-2. **Köprü kodunu kopyala** düğmesine dokun.
-3. [script.google.com](https://script.google.com) adresine Gmail hesabınla gir. **Yeni proje** de.
-4. Açılan sayfadaki yazıları sil, kopyaladığın kodu yapıştır. Kaydet (disket simgesi).
-5. Sağ üstte **Dağıt → Yeni dağıtım** de. Tür olarak **Web uygulaması** seç.
-   - **Şu kullanıcı olarak yürüt:** Ben
-   - **Erişimi olanlar:** Herkes
-6. **Dağıt** de. Google izin ister: hesabını seç. "Google bu uygulamayı doğrulamadı" yazarsa **Gelişmiş → (proje adı) sayfasına git → İzin ver** de. Bu uyarı, kodu Google değil senin yazdığın için çıkar.
-7. Sana verilen ve `/exec` ile biten adresi kopyala. Uygulamada **Ayarlar → Gmail köprüsü adresi** kutusuna yapıştır, **Kaydet** de.
-
-Artık uygulama açılınca Gmail'e bakar; açık kaldıkça ya da ona geri döndüğünde yeniden bakar (en sık 30 dakikada bir). Hemen bakmak için **Gmail'den kontrol et** düğmesine dokun.
-
-Güvenlik için bilmen gerekenler:
-- Kod senin Google hesabında çalışır. Sadece XML ekli e-postaların eklerini okur. Hiçbir e-postayı silmez, göndermez, değiştirmez.
-- Kodun içinde sana özel gizli bir anahtar var. Anahtarı bilmeyen, adresi bulsa bile bir şey alamaz. Kodu ve adresi kimseyle paylaşma.
-- Vazgeçersen script.google.com'da projeyi silmen yeter.
+**[Gmail köprüsü nasıl kurulur? Adım adım resimli tarif →](GMAIL-KOPRUSU.md)**
 
 ### 2. Claude içinde (otomatik fatura ve bulut yedeği için)
 
@@ -121,6 +110,7 @@ Claude içinde açarsan Gmail'e Claude'un bağlayıcısıyla bağlanır (köprü
 | `seed.js` | Boş başlangıç kaydı |
 | `sw.js` | İnternet yokken de açılması için |
 | `manifest.webmanifest`, `icons/` | Ana ekrana eklenince adı ve simgesi |
+| `GMAIL-KOPRUSU.md` | Gmail köprüsünün adım adım kurulum tarifi |
 | `ekranlar/` | Bu sayfadaki görseller |
 
 ## Uyarı

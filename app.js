@@ -858,9 +858,10 @@ function ayarOku(root) {
   if (av && !/^\d{10,11}$/.test(av)) return 'İkinci alıcının vergi numarası 10 (şahıssa 11) haneli olmalı.';
   if (gf && !gf.split(/[\s,;]+/).filter(Boolean).every(a => /^[^@\s]*@?[^@\s]+\.[a-z]{2,}$/.test(a))) return 'E-posta adresini kontrol et (örn. fatura@firma.com).';
   if (gg !== null && !(gg >= 1 && gg <= 365)) return 'Gün sayısını 1 ile 365 arasında yaz.';
-  const kp = g('k-kopru');
+  const kp = g('k-kopru'), eskiKp = KOPRU();
   if (kp && !/^https:\/\/script\.google(usercontent)?\.com\/\S+$/.test(kp)) return 'Gmail köprüsü adresi https://script.google.com/macros/s/…/exec biçiminde olmalı.';
   Object.assign(ST(), {urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp});
+  if (kp !== eskiKp) { gm.state = ''; const m = gmLoad(); delete m.last; gmSave(m); if (kp) setTimeout(() => gmailCheck(true), 400); }
   return '';
 }
 function vKurulum() {
