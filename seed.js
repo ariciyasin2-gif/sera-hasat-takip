@@ -1,0 +1,1 @@
+window.SEED={"v": 1, "settings": {"kesinti": 12.8}, "active": "s1", "seasons": [{"id": "s1", "name": "İlk sezon", "start": null, "closed": null}], "harvests": [], "payments": [], "expenses": [], "invoices": []};

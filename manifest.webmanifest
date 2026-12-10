@@ -1,0 +1,16 @@
+{
+  "name": "Sera Hasat Takip",
+  "short_name": "Sera Hasat Takip",
+  "description": "Sera hasat, masraf ve tahsilat takibi",
+  "lang": "tr",
+  "start_url": "./#hasat",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#1e5631",
+  "icons": [
+    {"src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
