@@ -217,15 +217,90 @@ function gmMsg(e) {
   if (c === 'blocked_by_policy') return 'Gmail bu hesapta kapalı';
   return 'Gmail\'e şu an ulaşılamadı (' + (c || 'hata') + '); sonra yeniden denenecek';
 }
+/* ---------- Gmail köprüsü: Claude olmadan, kişinin kendi Google hesabında çalışan küçük kod ---------- */
+const KOPRU = () => String(ST().kopru || '').trim();
+function kopruAnahtar() {
+  if (!ST().kopruAnahtar) { const a = new Uint8Array(18); crypto.getRandomValues(a); ST().kopruAnahtar = [...a].map(x => x.toString(16).padStart(2, '0')).join(''); save('Köprü anahtarı oluşturuldu'); }
+  return ST().kopruAnahtar;
+}
+const kopruKod = () => `// Sera Hasat Takip · Gmail köprüsü
+// Bu kod SENİN Google hesabında çalışır. Sadece XML ekli e-postaların eklerini okur,
+// hiçbir şey silmez, göndermez, değiştirmez. Anahtarı bilmeyen kullanamaz.
+const ANAHTAR = '${kopruAnahtar()}';
+
+function doGet(e) {
+  const p = (e && e.parameter) || {};
+  if (p.anahtar !== ANAHTAR) return cevap({hata: 'anahtar'});
+  const q = p.q || 'has:attachment filename:xml newer_than:14d';
+  const atla = (p.atla || '').split(',').filter(String), out = [];
+  GmailApp.search(q, 0, 50).forEach(function (t) {
+    t.getMessages().forEach(function (m) {
+      m.getAttachments().forEach(function (a) {
+        const ad = a.getName() || '';
+        if (!/\\.xml$/i.test(ad) || atla.indexOf(ad.replace(/\\.xml$/i, '')) >= 0) return;
+        out.push({id: m.getId(), ad: ad, xml: a.getDataAsString('UTF-8')});
+      });
+    });
+  });
+  return cevap({faturalar: out});
+}
+
+function cevap(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+`;
+async function kopruKopyala() {
+  const kod = kopruKod();
+  try { await navigator.clipboard.writeText(kod); toast('Köprü kodu kopyalandı'); return; } catch (e) {}
+  const d = document.createElement('div'); d.className = 'dlg';
+  d.innerHTML = `<div class="card"><h3>Köprü kodu</h3><p class="sub">Kopyalanamadı. Kodun tamamını seçip kopyala.</p><textarea readonly style="width:100%;height:240px;font:12px monospace">${esc(kod)}</textarea><div class="btns"><button class="pri" data-close>Tamam</button></div></div>`;
+  d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.remove(); });
+  document.body.appendChild(d); const t = d.querySelector('textarea'); t.focus(); t.select();
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-kopru-kod]')) { e.preventDefault(); kopruKopyala(); } });
+async function kopruCheck(manual) {
+  if (gm.busy) return;
+  const u = KOPRU(), hv = VKN('halciVkn'), av = VKN('ayriVkn');
+  if (!u) { gm.state = 'Gmail köprüsü kurulmamış: Menü → Ayarlar → E-fatura'; if (manual) soft(); return; }
+  if (!hv && !av) { gm.state = 'E-postadan fatura almak için Menü → Ayarlar\'a halcinin vergi numarasını yaz'; if (manual) soft(); return; }
+  const mem = gmLoad();
+  if (!manual && mem.last && Date.now() - mem.last < 30 * 60e3) { gm.at = mem.last; return; }
+  if (!manual && navigator.onLine === false) return;
+  gm.busy = true; gm.state = 'Gmail kontrol ediliyor…'; soft();
+  let added = 0, tAdded = 0;
+  try {
+    const atla = [...S.invoices, ...ayri].map(i => i.no).filter(Boolean).slice(-80).join(',');
+    const r = await fetch(u + (u.includes('?') ? '&' : '?') + new URLSearchParams({anahtar: ST().kopruAnahtar || '', q: GQ(), atla}), {redirect: 'follow'});
+    if (!r.ok) throw {k: 'ag'};
+    let j; try { j = await r.json(); } catch (e) { throw {k: 'izin'}; }
+    if (j && j.hata === 'anahtar') throw {k: 'anahtar'};
+    for (const f of (j && j.faturalar) || []) {
+      const x = String(f && f.xml || ''), raw = ublParse(x.slice(Math.max(0, x.indexOf('<'))));
+      if (!raw || !raw.no || known(raw.no)) continue;
+      const col = hv && raw.vkn === hv ? 'ana' : av && raw.vkn === av ? 'ayri' : null; if (!col) continue;
+      raw.messageId = f.id; raw.source = 'gmail-kopru';
+      if (col === 'ana') { if (importInvoice(raw)) added++; }
+      else { (S.ayriKayit || (S.ayriKayit = [])).push(raw); ayriSet(); tAdded++; }
+    }
+    if (added || tAdded) { save((added + tAdded) + ' fatura Gmail\'den alındı'); toast((added + tAdded) + ' yeni fatura eklendi'); }
+    mem.last = Date.now(); gmSave(mem); gm.at = mem.last;
+    gm.state = (tAdded ? tAdded + ' ' + AYRI() + ' faturası ayrı sayfaya alındı · ' : '') + (added ? added + ' yeni fatura Gmail\'den alındı' : 'Gmail kontrol edildi · yeni fatura yok');
+  } catch (e) {
+    const k = e && e.k;
+    gm.state = k === 'anahtar' ? 'Köprü anahtarı tutmuyor; Ayarlar\'dan kodu yeniden kopyalayıp yapıştır' : k === 'izin' ? 'Köprü cevap vermedi; dağıtımda "Erişimi olanlar: Herkes" seçili mi bak' : 'Gmail köprüsüne ulaşılamadı; internet bağlantısını ve adresi kontrol et';
+  }
+  gm.busy = false; soft();
+}
 async function gmailCheck(manual) {
-  if (gm.busy || !db || !ready) return;
+  if (!hasClaude) return kopruCheck(manual);
+  if (gm.busy || !db || !ready) { if (!db && KOPRU()) return kopruCheck(manual); return; }
   if (!tReady && (gm.wait = (gm.wait || 0) + 1) < 10) { setTimeout(() => gmailCheck(manual), 800); return; }
   const back = restoreMissing(), hv = VKN('halciVkn'), av = VKN('ayriVkn');
   if (!hv && !av) { gm.state = 'E-postadan fatura almak için Menü → Ayarlar\'a halcinin vergi numarasını yaz'; if (manual) soft(); return; }
   const mem = gmLoad();
   if (!manual && mem.last && Date.now() - mem.last < 30 * 60e3) { gm.at = mem.last; return; }
   let mcp = null; try { mcp = await window.claude.use('mcp'); } catch (e) {}
-  if (!mcp) { gm.state = 'Bu görünümde Gmail kullanılamıyor'; if (manual) soft(); return; }
+  if (!mcp) { if (KOPRU()) return kopruCheck(manual); gm.state = 'Bu görünümde Gmail kullanılamıyor'; if (manual) soft(); return; }
   gm.busy = true; gm.state = 'Gmail kontrol ediliyor…'; soft();
   const th = mem.msgs || {}; let added = 0, tAdded = 0;
   try {
@@ -281,11 +356,11 @@ async function gmailCheck(manual) {
   } catch (e) { status('Kayıtlar bu cihazda'); }
 })();
 
-/* Uygulama açık kaldıkça Gmail'e kendiliğinden yeniden bakar (en sık 30 dakikada bir); telefona geri dönünce de bakar */
-if (hasClaude) {
-  setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false); }, 5 * 60e3);
-  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
-}
+/* Uygulama açık kaldıkça Gmail'e kendiliğinden yeniden bakar (en sık 30 dakikada bir); telefona geri dönünce de bakar.
+   Claude içinde Gmail bağlayıcısıyla, Claude dışında Gmail köprüsüyle çalışır. */
+setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false); }, 5 * 60e3);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
+if (!hasClaude) setTimeout(() => gmailCheck(false), 1500);
 
 function AREA() { return String(ST().area || '').trim(); }
 function DON() { return Number(ST().donum) || 0; }
@@ -539,7 +614,7 @@ function dueBanner() {
 
 /* ---------- Ayrı tutulan ikinci alıcı: ayrı sayfa, hiçbir hesaba katılmaz ---------- */
 let ayri = [], ayriDb = [];
-function ayriSet(list) { if (list) ayriDb = list; ayri = [...ayriDb, ...(S.ornekAyri || []).filter(x => !ayriDb.some(y => y.no === x.no))]; }
+function ayriSet(list) { if (list) ayriDb = list; const ek = [...(S.ayriKayit || []), ...(S.ornekAyri || [])]; ayri = [...ayriDb, ...ek.filter((x, k) => x && x.no && !ayriDb.some(y => y.no === x.no) && ek.findIndex(y => y && y.no === x.no) === k)]; }
 /* ---------- Fatura hesap kontrolü (faturaya dokunmaz, sadece kontrol eder) ---------- */
 const KURAL = 'her satırın kg × fiyatı, brüt, oranı yazan her kesinti ve net tek tek hesaplandı';
 const BASE = {HKSKOMISYONKDV: 'HKSKOMISYON', HKSDIGERKDV: 'HKSDIGERMASRAFLAR'};
@@ -760,16 +835,19 @@ function ayarAlan() {
   <div><label for="k-don">Sera alanı (dönüm)</label><input id="k-don" inputmode="decimal" placeholder="İsteğe bağlı" value="${s.donum ? esc(plain(s.donum)) : ''}"></div></div>
   <p class="note">Kesinti, faturada brütten düşülenlerin toplam oranıdır (komisyon, KDV, stopaj…). Bilmiyorsan 12,8 ile başla, ilk faturan gelince düzeltirsin. Yeni hasatların net tutarı bu orana göre hesaplanır; eski kayıtlar değişmez.</p>
   <label for="k-area">Sera / bölüm adı</label><input id="k-area" placeholder="İsteğe bağlı, örn. 1. sera" value="${v('area')}">
-  <details${s.halciVkn || s.ayri || s.gmailFrom ? ' open' : ''}><summary>E-fatura ve ikinci alıcı (isteğe bağlı)</summary>
+  <details${s.halciVkn || s.ayri || s.gmailFrom || s.kopru ? ' open' : ''}><summary>E-fatura ve ikinci alıcı (isteğe bağlı)</summary>
   <label for="k-hvkn">Halcinin vergi numarası</label><input id="k-hvkn" inputmode="numeric" placeholder="10 haneli vergi numarası" value="${v('halciVkn')}">
-  <p class="note">Uygulama Claude içinde açıldığında, bu numarayla gelen e-faturaları Gmail'den okuyup hasat tablosuna ekler.</p>
+  <p class="note">Bu numarayla gelen e-faturalar Gmail'den okunup hasat tablosuna eklenir (Claude içinde ya da aşağıdaki Gmail köprüsüyle).</p>
   <label for="k-gfrom">Faturayı gönderen e-posta adresi</label><input id="k-gfrom" type="email" inputmode="email" autocapitalize="off" placeholder="İsteğe bağlı, örn. fatura@firma.com" value="${v('gmailFrom')}">
   <div class="row2"><div><label for="k-gkonu">Konuda geçen kelime</label><input id="k-gkonu" placeholder="İsteğe bağlı" value="${v('gmailKonu')}"></div>
   <div><label for="k-ggun">Kaç gün geriye</label><input id="k-ggun" inputmode="numeric" placeholder="14" value="${v('gmailGun')}"></div></div>
   <p class="note">Gmail'de sadece bu adresten gelen, konusunda bu kelime geçen e-postalara bakılır. Boş bırakırsan son günlerin XML ekli bütün e-postalarına bakılır. Birden çok adresi virgülle ayırabilirsin.</p>
   <label for="k-ayri">Ayrı tutulacak ikinci alıcı</label><input id="k-ayri" placeholder="Örn. bir kooperatif" value="${v('ayri')}">
   <label for="k-avkn">İkinci alıcının vergi numarası</label><input id="k-avkn" inputmode="numeric" placeholder="İsteğe bağlı" value="${v('ayriVkn')}">
-  <p class="note">İkinci alıcının faturaları ve ondan aldığın paralar ayrı bir sayfada tutulur; hasat toplamlarına katılmaz.</p></details>`;
+  <p class="note">İkinci alıcının faturaları ve ondan aldığın paralar ayrı bir sayfada tutulur; hasat toplamlarına katılmaz.</p>
+  <label for="k-kopru">Gmail köprüsü adresi</label><input id="k-kopru" type="url" inputmode="url" autocapitalize="off" placeholder="https://script.google.com/macros/s/…/exec" value="${v('kopru')}">
+  <div class="btns"><button type="button" class="sec" style="flex:1" data-kopru-kod="1">Köprü kodunu kopyala</button></div>
+  <p class="note">Claude olmadan Gmail'den fatura almak için: 1) script.google.com'da Yeni proje aç, içini sil, kopyaladığın kodu yapıştır, kaydet. 2) Dağıt → Yeni dağıtım → Web uygulaması; "Şu kullanıcı olarak yürüt: Ben", "Erişimi olanlar: Herkes". 3) İzin ver (uyarı çıkarsa Gelişmiş → … sayfasına git). 4) Verilen /exec adresini buraya yapıştır. Kod senin hesabında çalışır; içindeki gizli anahtarı bilmeyen kullanamaz.</p></details>`;
 }
 function ayarOku(root) {
   const g = id => root.querySelector('#' + id).value.trim(), k = parse(g('k-kes')), dn = parse(g('k-don'));
@@ -780,7 +858,9 @@ function ayarOku(root) {
   if (av && !/^\d{10,11}$/.test(av)) return 'İkinci alıcının vergi numarası 10 (şahıssa 11) haneli olmalı.';
   if (gf && !gf.split(/[\s,;]+/).filter(Boolean).every(a => /^[^@\s]*@?[^@\s]+\.[a-z]{2,}$/.test(a))) return 'E-posta adresini kontrol et (örn. fatura@firma.com).';
   if (gg !== null && !(gg >= 1 && gg <= 365)) return 'Gün sayısını 1 ile 365 arasında yaz.';
-  Object.assign(ST(), {urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null});
+  const kp = g('k-kopru');
+  if (kp && !/^https:\/\/script\.google(usercontent)?\.com\/\S+$/.test(kp)) return 'Gmail köprüsü adresi https://script.google.com/macros/s/…/exec biçiminde olmalı.';
+  Object.assign(ST(), {urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp});
   return '';
 }
 function vKurulum() {
@@ -925,7 +1005,7 @@ function invDetail(x) {
 }
 function invCard() {
   const inv = S.invoices.filter(i => i.season === S.active || !i.season);
-  const gmRow = `<div style="display:flex;gap:10px;align-items:center;margin-top:10px">${hasClaude ? `<span class="sub" style="flex:1;color:var(--mut)">${esc(gm.state || (gm.at ? 'Gmail son kontrol ' + new Date(gm.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}) : 'Uygulama açılınca Gmail kontrol edilir'))}</span><button class="sec" style="min-height:44px;font-size:14px" data-gmail="1" ${gm.busy ? 'disabled' : ''}>Gmail'den kontrol et</button>` : '<span class="sub" style="flex:1;color:var(--mut)">E-postadan fatura alma, uygulama Claude içinde açılınca çalışır.</span>'}</div>`;
+  const gmRow = `<div style="display:flex;gap:10px;align-items:center;margin-top:10px">${hasClaude || KOPRU() ? `<span class="sub" style="flex:1;color:var(--mut)">${esc(gm.state || (gm.at ? 'Gmail son kontrol ' + new Date(gm.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}) : 'Uygulama açılınca Gmail kontrol edilir'))}</span><button class="sec" style="min-height:44px;font-size:14px" data-gmail="1" ${gm.busy ? 'disabled' : ''}>Gmail'den kontrol et</button>` : '<span class="sub" style="flex:1;color:var(--mut)">E-postadan fatura almak için Menü → Ayarlar\'dan Gmail köprüsünü kur ya da uygulamayı Claude içinde aç.</span>'}</div>`;
   if (!inv.length) return VKN('halciVkn') ? `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları</h3><span>0 fatura</span></div><p class="sub" style="color:var(--mut);margin:6px 0 0">Henüz fatura yok. Halcinin e-faturaları Gmail'e geldikçe hasat tablosuna kendiliğinden eklenir.</p>${gmRow}</section>` : '';
   const kl = i => (i.left || []).filter(k => isUrun(i.lines[k])), pend = inv.filter(i => kl(i).length), last = [...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
   return `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları</h3><span>${inv.length} fatura</span></div>
@@ -1020,7 +1100,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
   d.querySelector('#m-rs').onclick = () => f.click();
   f.onchange = async () => {
     try { const data = JSON.parse(await f.files[0].text()); if (!data.seasons || !data.harvests) throw 0;
-      confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => { await bkSave('onceki', S, 'Dosyadan yükleme öncesi'); const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : []; delete data.ayriFaturalar; S = data; if (!S.invoices) S.invoices = []; save('Yedek yüklendi'); if (db) for (const t of tf) if (t && t.no && !ayri.some(i => i.no === t.no)) { try { await db.doc('ayri/' + t.no).set(t); } catch (e) {} } d.remove(); render(true); toast('Yedek yüklendi'); });
+      confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => { await bkSave('onceki', S, 'Dosyadan yükleme öncesi'); const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : []; delete data.ayriFaturalar; S = data; if (!S.invoices) S.invoices = []; save('Yedek yüklendi'); if (db) { for (const t of tf) if (t && t.no && !ayri.some(i => i.no === t.no)) { try { await db.doc('ayri/' + t.no).set(t); } catch (e) {} } } else { S.ayriKayit = [...(S.ayriKayit || []), ...tf.filter(t => t && t.no && !(S.ayriKayit || []).some(i => i.no === t.no))]; save('Yedek yüklendi'); } d.remove(); render(true); toast('Yedek yüklendi'); });
     } catch (e) { toast('Bu dosya Sera Hasat Takip yedeği değil'); }
     f.value = '';
   };

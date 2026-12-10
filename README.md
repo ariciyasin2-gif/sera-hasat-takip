@@ -56,10 +56,30 @@ Uygulama tek bir web sayfasıdır. Kurulacak bir şey yok. İki yolu var:
 
 Bu yolda kayıtların **sadece o telefonda** durur. Telefon değişir ya da bozulursa kaybolmasın diye **Menü → Telefona yedek al** ile sık sık yedek al.
 
+#### Claude olmadan Gmail'den fatura almak: Gmail köprüsü
+
+Faturaların Gmail'den kendiliğinden gelmesi için Claude şart değil. Kendi Google hesabına küçük bir kod koyarsın, uygulama faturaları oradan alır. Bir kere yapılır, 5 dakika sürer. Bilgisayardan yapmak daha kolaydır.
+
+1. Uygulamada **Menü → Ayarlar → E-fatura ve ikinci alıcı** bölümünü aç. Halcinin vergi numarasını yaz.
+2. **Köprü kodunu kopyala** düğmesine dokun.
+3. [script.google.com](https://script.google.com) adresine Gmail hesabınla gir. **Yeni proje** de.
+4. Açılan sayfadaki yazıları sil, kopyaladığın kodu yapıştır. Kaydet (disket simgesi).
+5. Sağ üstte **Dağıt → Yeni dağıtım** de. Tür olarak **Web uygulaması** seç.
+   - **Şu kullanıcı olarak yürüt:** Ben
+   - **Erişimi olanlar:** Herkes
+6. **Dağıt** de. Google izin ister: hesabını seç. "Google bu uygulamayı doğrulamadı" yazarsa **Gelişmiş → (proje adı) sayfasına git → İzin ver** de. Bu uyarı, kodu Google değil senin yazdığın için çıkar.
+7. Sana verilen ve `/exec` ile biten adresi kopyala. Uygulamada **Ayarlar → Gmail köprüsü adresi** kutusuna yapıştır, **Kaydet** de.
+
+Artık uygulama açılınca Gmail'e bakar; açık kaldıkça ya da ona geri döndüğünde yeniden bakar (en sık 30 dakikada bir). Hemen bakmak için **Gmail'den kontrol et** düğmesine dokun.
+
+Güvenlik için bilmen gerekenler:
+- Kod senin Google hesabında çalışır. Sadece XML ekli e-postaların eklerini okur. Hiçbir e-postayı silmez, göndermez, değiştirmez.
+- Kodun içinde sana özel gizli bir anahtar var. Anahtarı bilmeyen, adresi bulsa bile bir şey alamaz. Kodu ve adresi kimseyle paylaşma.
+- Vazgeçersen script.google.com'da projeyi silmen yeter.
+
 ### 2. Claude içinde (otomatik fatura ve bulut yedeği için)
 
-Faturaların Gmail'den kendiliğinden gelmesini istiyorsan uygulamayı Claude içinde açman gerekir.
-Gmail'e bağlanma işini Claude yapar, bu yüzden bu özellik sadece orada çalışır.
+Claude içinde açarsan Gmail'e Claude'un bağlayıcısıyla bağlanır (köprü kurmana gerek kalmaz) ve kayıtların bulutta tutulur, her cihazda aynı görünür.
 
 **Bir kere yapılacaklar:**
 
