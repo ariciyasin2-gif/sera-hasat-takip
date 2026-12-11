@@ -112,7 +112,7 @@ function harvestFromLines(inv, idx, net) {
   const ls = idx.map(i => inv.lines[i]), prices = [...new Set(ls.map(l => Number(l.price)))];
   const sh = shipsOf(inv), kasa = sh.reduce((t, s) => t + Number(s.kasa), 0) || null;
   const h = {id: uid(), season: S.active, date: sh.length === 1 ? sh[0].date : inv.date, kasa, kasaFrom: kasa ? 'ship' : undefined, dateFrom: sh.length === 1 ? 'ship' : undefined, kg: ls.reduce((t, l) => t + Number(l.qty), 0), price: prices.length === 1 ? prices[0] : null, net,
-    donum: DON() || null, area: AREA() || null, lines: ls, invoiceNo: inv.no, created: stamp(), updated: stamp()};
+    donum: DON() || null, area: AREA() || null, kime: ST().halci ? HALCI() : null, lines: ls, invoiceNo: inv.no, created: stamp(), updated: stamp()};
   S.harvests.push(h); return h.id;
 }
 function importInvoice(raw) {
@@ -393,7 +393,7 @@ function vHasat() {
   const t = totals(), ed = ui.edit && ui.edit.t === 'h' ? S.harvests.find(x => x.id === ui.edit.id) : null;
   const list = [...t.h].sort(byDate);
   let run = t.net;
-  const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
+  const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kime ? esc(x.kime) + ' · ' : ''}${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
   const lastPrice = list.find(x => x.price)?.price;
   const k = S.settings.kesinti;
   return ro() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero('Hasat', (URUN() ? esc(URUN()) + ' hasadınızı' : 'Hasadınızı') + ' ve satışlarınızı bir arada takip edin.') +
@@ -415,7 +415,9 @@ function vHasat() {
     <label for="h-date">Hasat tarihi</label><input type="date" id="h-date" value="${esc(ed ? ed.date : today())}">
     <div class="row2"><div><label for="h-kg">Hasat miktarı (kg)</label><input id="h-kg" inputmode="decimal" placeholder="Örn. 125,5" value="${ed ? esc(plain(ed.kg)) : ''}"></div>
     <div><label for="h-price">Satış fiyatı (TL/kg)</label><input id="h-price" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(ed ? (ed.price ? plain(ed.price) : '') : (lastPrice ? num(lastPrice, lastPrice % 1 ? 2 : 0) : ''))}"></div></div>
-    <label for="h-area">Sera / bölüm</label><input id="h-area" list="areas" placeholder="İsteğe bağlı, örn. 1. sera" value="${esc(ed ? ed.area || '' : (list.find(x => x.area)?.area || AREA()))}"><datalist id="areas">${[...new Set(S.harvests.map(x => x.area).filter(Boolean))].map(a => `<option value="${esc(a)}">`).join('')}</datalist>
+    <div class="row2"><div><label for="h-area">Sera / bölüm</label><input id="h-area" list="areas" placeholder="Örn. 1. sera" value="${esc(ed ? ed.area || '' : (list.find(x => x.area)?.area || AREA()))}"></div>
+    <div><label for="h-kime">Kime gitti</label><input id="h-kime" list="kimeler" placeholder="${esc(ST().halci ? 'Örn. ' + HALCI() : 'Halci / alıcı')}" value="${esc(ed ? ed.kime || '' : (list.find(x => x.kime)?.kime || ''))}"></div></div>
+    <datalist id="kimeler">${[...new Set([...S.harvests.map(x => x.kime), ST().halci ? HALCI() : '', AYRI()].filter(Boolean))].map(a => `<option value="${esc(a)}">`).join('')}</datalist><datalist id="areas">${[...new Set(S.harvests.map(x => x.area).filter(Boolean))].map(a => `<option value="${esc(a)}">`).join('')}</datalist>
     <div class="row2"><div><label for="h-donum">Dönüm</label><input id="h-donum" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(ed ? (ed.donum ? plain(ed.donum) : '') : (list.find(x => x.donum)?.donum ? num(list.find(x => x.donum).donum, 1) : (DON() ? num(DON(), 0) : '')))}"></div>
     <div><label for="h-kasa">Kasa</label><input id="h-kasa" inputmode="numeric" placeholder="İsteğe bağlı" value="${esc(ed && ed.kasa ? ed.kasa : '')}"></div></div>
     <label>Tutar (net TL)</label><div class="calc" id="h-net" aria-live="polite">—</div>
@@ -475,10 +477,10 @@ function submitH() {
   const date = $('#h-date').value, kg = parse($('#h-kg').value), pr = parse($('#h-price').value);
   if (!date) return fail('Tarih seçin.');
   if (!(kg > 0)) return fail('Hasat miktarını girin.');
-  const area = $('#h-area').value.trim() || null, dn = parse($('#h-donum').value), ks = parse($('#h-kasa').value), donum = dn > 0 ? dn : null, kasa = ks > 0 ? ks : null;
+  const area = $('#h-area').value.trim() || null, kime = $('#h-kime').value.trim() || null, dn = parse($('#h-donum').value), ks = parse($('#h-kasa').value), donum = dn > 0 ? dn : null, kasa = ks > 0 ? ks : null;
   const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - S.settings.kesinti / 100)) : 0;
-  if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id); const keep = x.kg === kg && x.price === price; Object.assign(x, {date, kg, price, net: keep ? x.net : net, area, donum, kasa, updated: stamp()}); }
-  else S.harvests.push({id: uid(), season: S.active, date, kg, price, net, area, donum, kasa, created: stamp(), updated: stamp()});
+  if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id); const keep = x.kg === kg && x.price === price; Object.assign(x, {date, kg, price, net: keep ? x.net : net, area, kime, donum, kasa, updated: stamp()}); }
+  else S.harvests.push({id: uid(), season: S.active, date, kg, price, net, area, kime, donum, kasa, created: stamp(), updated: stamp()});
   done(ui.edit ? 'Hasat güncellendi' : 'Hasat kaydedildi');
 }
 
@@ -791,8 +793,8 @@ function buildXlsx() {
   const invHead = ['Fatura tarihi', 'Fatura no', 'Ürün', 'Kg', 'Fiyat (TL/kg)', 'Satır tutarı (TL)', 'Brüt (TL)', 'Komisyon (TL)', 'Komisyon KDV (TL)', 'Stopaj (TL)', 'Diğer kesintiler (TL)', 'Net ödenecek (TL)'], invW = [14, 20, 26, 10, 14, 16, 14, 14, 16, 12, 18, 18];
   const used = new Set(), sn = n => { const b = String(n).replace(/[\[\]:*?\/\\]/g, ' ').trim().slice(0, 28) || 'Sayfa'; let x = b, k = 2; while (used.has(x.toLocaleLowerCase('tr-TR'))) x = b + ' ' + k++; used.add(x.toLocaleLowerCase('tr-TR')); return x; };
   const blob = xlsx([
-    {name: sn((URUN() || 'Ürün') + ' Hasat'), head: ['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)', 'Net toplam (TL)', 'Sera / bölüm', 'Dönüm', 'Kg/dönüm', 'Kasa', 'Kayıt kimliği', 'Oluşturulma', 'Son güncelleme'], widths: [14, 12, 18, 18, 18, 16, 10, 12, 10, 38, 28, 28],
-      rows: h.map(x => [x.date ? D(x.date) : null, n2(x.kg), n2(x.price), n2(x.net), r2(run += Number(x.net) || 0), x.area || null, n2(x.donum), x.donum ? r2(x.kg / x.donum) : null, n2(x.kasa), x.id, x.created, x.updated])},
+    {name: sn((URUN() || 'Ürün') + ' Hasat'), head: ['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)', 'Net toplam (TL)', 'Kime gitti', 'Sera / bölüm', 'Dönüm', 'Kg/dönüm', 'Kasa', 'Kayıt kimliği', 'Oluşturulma', 'Son güncelleme'], widths: [14, 12, 18, 18, 18, 18, 16, 10, 12, 10, 38, 28, 28],
+      rows: h.map(x => [x.date ? D(x.date) : null, n2(x.kg), n2(x.price), n2(x.net), r2(run += Number(x.net) || 0), x.kime || null, x.area || null, n2(x.donum), x.donum ? r2(x.kg / x.donum) : null, n2(x.kasa), x.id, x.created, x.updated])},
     {name: sn('Alınan Çekler'), head: ['Alınma tarihi', 'Ödeme türü', 'Halci / firma', 'Tutar (TL)', 'Vade tarihi', 'Durum', 'Tahsil tarihi', 'Çek numarası', 'Banka', 'Açıklama'], widths: [14, 22, 24, 16, 14, 18, 14, 18, 22, 34],
       rows: [...t.p].sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(x => [x.date ? D(x.date) : null, PT[x.type] || x.type, x.party, n2(x.amount), x.due ? D(x.due) : null, x.type === 'cash' ? 'Nakit' : PST[x.status] || x.status, x.collectedOn ? D(x.collectedOn) : null, x.no, x.bank, x.note])},
     {name: sn('Masraf Kalemleri'), head: ['Tarih', 'Kategori', 'Açıklama', 'Miktar', 'Birim', 'Tutar (TL)', 'Üretim alanı', 'Kayıt kimliği'], widths: [14, 22, 40, 16, 14, 16, 24, 38],
@@ -1024,7 +1026,7 @@ function hDetail(id) {
   const kgd = x.donum ? (x.kg / x.donum).toLocaleString('tr-TR', {maximumFractionDigits: 3}) : '—';
   const cell = (l, v, big) => `<div><span>${l}</span><b class="${big ? 'big' : ''}">${v}</b></div>`;
   dialog(`<div class="card det"><h3>${dot(x.date)}</h3><div class="dg">
-    ${cell('Kg', f(x.kg, 1), 1)}${cell('Sera / bölüm', esc(x.area || '—'))}
+    ${cell('Kg', f(x.kg, 1), 1)}${cell('Kime gitti', esc(x.kime || '—'))}${cell('Sera / bölüm', esc(x.area || '—'))}
     ${cell('Dönüm', x.donum ? num(x.donum, 0) + ' dönüm<br><small>' + num(x.donum * 1000, 0) + ' m²</small>' : '—')}${cell('Kg/dönüm', kgd)}
     ${cell('Kasa', x.kasa ? num(x.kasa, 0) : '—')}${cell('Fiyat (TL/kg)', x.price ? TL(x.price) : '—')}
     ${cell('Tutar (net TL)', TL(x.net), 1)}${cell('Toplam (net TL)', TL(run))}
@@ -1072,7 +1074,7 @@ const csvCell = v => { v = v ?? ''; if (typeof v === 'number') return num(v, v %
 const csv = (head, rows) => '﻿' + [head, ...rows].map(r => r.map(csvCell).join(';')).join('\r\n');
 function exportCsv(kind) {
   const t = totals(), n = season().name.replace(/\s+/g, '-');
-  if (kind === 'h') deliver(`hasat-${n}.csv`, csv(['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)'], [...t.h].sort(byDate).reverse().map(x => [x.date, x.kg, x.price, x.net])), 'text/csv');
+  if (kind === 'h') deliver(`hasat-${n}.csv`, csv(['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)', 'Kime gitti'], [...t.h].sort(byDate).reverse().map(x => [x.date, x.kg, x.price, x.net, x.kime || ''])), 'text/csv');
   if (kind === 'e') deliver(`masraf-${n}.csv`, csv(['Tarih', 'Kategori', 'Açıklama', 'Miktar', 'Birim', 'Tutar (TL)'], [...t.e].sort(byDate).reverse().map(x => [x.date, x.cat, x.desc, x.qty, x.unit, x.amount])), 'text/csv');
   if (kind === 'p') deliver(`tahsilat-${n}.csv`, csv(['Alınma tarihi', 'Tür', 'Halci / firma', 'Tutar (TL)', 'Vade', 'Durum', 'Tahsil tarihi', 'Çek no', 'Banka', 'Açıklama'], [...t.p].sort(byDate).reverse().map(x => [x.date, x.type === 'cash' ? 'Nakit' : 'Çek', x.party, x.amount, x.due, PST[x.status] || x.status, x.collectedOn, x.no, x.bank, x.note])), 'text/csv');
 }
