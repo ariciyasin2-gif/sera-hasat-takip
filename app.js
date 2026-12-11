@@ -620,7 +620,7 @@ function ayriSet(list) { if (list) ayriDb = list; const ek = [...(S.ayriKayit ||
 /* ---------- Fatura hesap kontrolü (faturaya dokunmaz, sadece kontrol eder) ---------- */
 const KURAL = 'her satırın kg × fiyatı, brüt, oranı yazan her kesinti ve net tek tek hesaplandı';
 const BASE = {HKSKOMISYONKDV: 'HKSKOMISYON', HKSDIGERKDV: 'HKSDIGERMASRAFLAR'};
-function checkInv(i) {
+function checkInv(i, kind) {
   const P = [], g = Number(i.gross), bad = d => Math.abs(d) > .05, got = {};
   i.lines.forEach(l => { const e = r2(Number(l.qty) * Number(l.price)); if (bad(Number(l.amount) - e)) P.push(`${esc(l.item)} satırı: ${num(Number(l.qty), 1)} kg × ${TL(Number(l.price))} = ${TL(e)} olmalı, faturada ${TL(Number(l.amount))} yazıyor`); });
   const ls = r2(sum(i.lines, l => Number(l.amount))); if (bad(ls - g)) P.push(`Brüt ${TL(g)} yazıyor, satırların toplamı ${TL(ls)}`);
@@ -631,6 +631,24 @@ function checkInv(i) {
     if (bad(df)) P.push(`${esc(DED[d.reason] || d.reason)} %${num(rt, 0)}: ${TL(e)} olmalı, ${TL(Number(d.amount))} kesilmiş · <b>${TL(Math.abs(df))} ${df > 0 ? 'fazla' : 'eksik'}</b>`);
   });
   const pay = r2(g - sum(i.deductions, d => Number(d.amount))); if (bad(pay - Number(i.payable))) P.push(`Net ${TL(pay)} olmalı, faturada ${TL(Number(i.payable))} yazıyor`);
+  if (kind === 'ana' || kind === 'ayri') P.push(...usualDed(i, kind === 'ana' ? S.invoices : ayri));
+  return P;
+}
+/* Faturada, aynı alıcının diğer faturalarında olmayan bir kesinti ya da alışılmışın dışında bir tutar var mı.
+   Her kesinti iki ölçüyle karşılaştırılır: brütün yüzdesi ve kap başına tutar; diğer faturalarda hangisi sabitse o kullanılır. */
+const KAP = i => { const n = (i.notes || []).map(x => String(x).match(/Toplam Kap\s*:\s*([\d.,]+)/)).find(Boolean); return n ? parse(n[1]) : 0; };
+function usualDed(i, list) {
+  const o = list.filter(x => x && x.no !== i.no && Number(x.gross) > 0 && Array.isArray(x.deductions)), P = [], g = Number(i.gross), k = KAP(i);
+  if (o.length < 3 || !(g > 0)) return P;
+  const mode = v => { const c = {}; v.forEach(x => c[x] = (c[x] || 0) + 1); const t = Object.keys(c).sort((p, q) => c[q] - c[p])[0]; return t == null ? null : {u: Number(t), f: c[t] / v.length}; };
+  (i.deductions || []).forEach(d => {
+    const nm = esc(DED[d.reason] || d.reason), a = Number(d.amount), w = o.flatMap(x => x.deductions.filter(y => y.reason === d.reason).map(y => ({x, a: Number(y.amount)})));
+    if (!w.length) { P.push(`<b>Yeni kesinti: ${nm} ${TL(a)}</b> · diğer faturalarda bu kesinti yok`); return; }
+    const pg = mode(w.map(y => r2(y.a / Number(y.x.gross) * 100))), kw = w.filter(y => KAP(y.x) > 0), pk = k > 0 && kw.length >= 3 ? mode(kw.map(y => r2(y.a / KAP(y.x)))) : null;
+    const byKap = pk && pk.f > pg.f, m = byKap ? pk : pg; if (m.f < .6) return;
+    const e = r2(byKap ? k * m.u : g * m.u / 100);
+    if (Math.abs(a - e) > 1) P.push(`${nm} ${TL(a)} kesilmiş; diğer faturalardaki gibi (${byKap ? 'kap başına ' + TL(m.u) + ' × ' + num(k, 0) + ' kap' : '%' + num(m.u)}) ${TL(e)} olmalıydı · <b>${TL(Math.abs(a - e))} ${a > e ? 'fazla' : 'eksik'}</b>`);
+  });
   return P;
 }
 const chkList = (list, kind) => list.map(i => ({i, p: checkInv(i, kind)})).filter(x => x.p.length);

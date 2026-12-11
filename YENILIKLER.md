@@ -1,5 +1,14 @@
 # Yenilikler
 
+## Aralık 2026 · Alışılmadık kesinti uyarısı
+
+Uygulama artık her yeni faturayı aynı alıcının **önceki faturalarıyla** da karşılaştırıyor. Şunlardan biri olursa Hasat sayfasının üstünde o faturanın numarasıyla uyarı çıkar:
+
+- **Yeni bir kesinti:** Önceki faturalarda hiç olmayan bir kesinti (örneğin birden ortaya çıkan bir Bağ-Kur kesintisi).
+- **Farklı bir tutar:** Bir kesinti her zamankinden farklı. Örneğin komisyon hep %8 iken daha fazla kesilmiş ya da kap başına hep aynı tutar alınan bir masraf bu sefer fazla yazılmış. Uyarı kaç lira fazla ya da eksik olduğunu da söyler.
+
+Bu kontrol hem halcinin faturalarında hem ikinci alıcının faturalarında çalışır. Karşılaştırma için en az 3 eski fatura gerekir. Uyarıyı gördükten sonra **Tamam**'a basınca kapanır. Faturaya dokunmaz, sadece haber verir.
+
 ## Aralık 2026 · Gmail köprüsü: faturalar Claude olmadan gelsin
 
 Halcinin e-postayla gönderdiği e-faturaları artık uygulama **kendisi** okuyup hasat tablosuna ekleyebiliyor. Bunun için Claude kullanmana gerek yok.
