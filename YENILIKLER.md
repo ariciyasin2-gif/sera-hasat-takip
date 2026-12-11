@@ -1,5 +1,15 @@
 # Yenilikler
 
+## Aralık 2026 · Google Drive'a otomatik yedek
+
+Gmail köprüsü kuruluysa uygulama artık **her gün kayıtlarının bir yedeğini Google Drive'ına** koyuyor. Haftada bir de Excel tablosu koyuyor. Yedekler Drive'ında **Sera Hasat Takip Yedekleri** klasöründe durur.
+
+- Telefon değişirse, bozulursa ya da tarayıcı verileri silinirse kayıtların kaybolmaz: Drive'daki en son dosyayı indirip **••• → Yedekten geri yükle** dersin.
+- Hemen yedek almak için **••• → Google Drive'a yedekle**.
+- Köprü Drive'da sadece bu klasöre yeni dosya ekler, hiçbir dosyayı silmez, değiştirmez.
+
+**Köprüyü daha önce kurduysan** Google'daki kodu bir kere güncellemen gerekiyor. Uygulama bunu kendisi söyler. Adımlar [Gmail köprüsü sayfasında](GMAIL-KOPRUSU.md#köprüyü-daha-önce-kurduysan-drive-yedeği-için-kodu-güncelle).
+
 ## Aralık 2026 · Alışılmadık kesinti uyarısı
 
 Uygulama artık her yeni faturayı aynı alıcının **önceki faturalarıyla** da karşılaştırıyor. Şunlardan biri olursa Hasat sayfasının üstünde o faturanın numarasıyla uyarı çıkar:

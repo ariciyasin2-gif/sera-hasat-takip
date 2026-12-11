@@ -12,6 +12,7 @@ Gmail köprüsünü kurarsan:
 - Halciden yeni fatura geldiyse onu okur, **hasat tablosuna kendisi ekler**.
 - Faturadaki kesintileri (komisyon, KDV, stopaj…) **tek tek kontrol eder**, yanlış varsa uyarır.
 - Aynı faturayı iki kere eklemez.
+- Her gün kayıtlarının bir yedeğini **Google Drive**'ına koyar. Haftada bir de Excel tablosu koyar.
 
 Senin yapman gereken tek şey uygulamayı açmak.
 
@@ -20,7 +21,8 @@ Senin yapman gereken tek şey uygulamayı açmak.
 Uygulama senin Gmail'ine kendi başına giremez. Bunun için senin Google hesabında çalışan küçük bir yardımcı kod gerekiyor. Bu koda "köprü" diyoruz: bir ucu Gmail'in, bir ucu uygulama.
 
 - Kodu sen kendi hesabına koyarsın. Başka bir firmaya, başka bir sunucuya gitmez.
-- Kod **sadece XML ekli e-postaların eklerini okur**. E-posta silmez, göndermez, değiştirmez.
+- Kod Gmail'de **sadece XML ekli e-postaların eklerini okur**. E-posta silmez, göndermez, değiştirmez.
+- Drive'da **sadece "Sera Hasat Takip Yedekleri" klasörüne yeni yedek dosyası ekler**. Hiçbir dosyayı silmez, değiştirmez.
 - Kodun içinde **sana özel gizli bir anahtar** var. Anahtarı bilmeyen, köprünün adresini bulsa bile hiçbir şey alamaz.
 - Vazgeçersen projeyi silmen yeter, köprü kapanır.
 
@@ -70,7 +72,9 @@ Uygulama senin Gmail'ine kendi başına giremez. Bunun için senin Google hesab�
 
 ## 4. adım: Google'a izin ver
 
-Google, kodun Gmail'ini okumasına izin vermeni ister.
+Google, kodun Gmail'ini okumasına ve Drive'ına dosya koymasına izin vermeni ister.
+
+> Google'ın izin ekranı Drive için genel bir cümle yazar ("Drive dosyalarını görme, düzenleme, oluşturma ve silme" gibi). Bu, Google'ın bu tür kodlar için gösterdiği standart yazı. Kodun ne yaptığı yukarıda yazıyor: sadece yedek klasörüne dosya ekler.
 
 1. **Erişimi yetkilendir** düğmesine bas.
 2. Gmail hesabını seç.
@@ -99,6 +103,19 @@ Uygulama hemen Gmail'e bakar.
 - Bundan sonra uygulamayı her açtığında Gmail'e kendisi bakar. Uygulama açık kaldıkça da arada bir yeniden bakar (en sık 30 dakikada bir).
 - Beklemek istemezsen **Gmail'den kontrol et** düğmesine bas.
 
+**Drive yedeği:** Uygulama günde bir kere, açıldıktan birkaç saniye sonra Drive'ına yedek koyar. Hemen denemek için **••• → Google Drive'a yedekle**'ye bas. Drive'ında **Sera Hasat Takip Yedekleri** klasörü oluşur, yedekler oraya gider.
+
+## Köprüyü daha önce kurduysan: Drive yedeği için kodu güncelle
+
+Köprüyü Drive yedeğinden önce kurduysan Google'daki kod eski kalmıştır. Uygulama bunu **"Drive yedeği için köprü kodunu güncelle"** diye haber verir. Bir kere şunu yap:
+
+1. Uygulamada **••• → Ayarlar → E-fatura ve ikinci alıcı → Köprü kodunu kopyala**'ya bas.
+2. script.google.com'da **Sera köprü** projesini aç. Eski kodun hepsini sil, yenisini yapıştır, **Kaydet**'e bas.
+3. **Dağıt → Dağıtımları yönet**'e gir. Kalem simgesine bas. **Sürüm** kısmında **Yeni sürüm**'ü seç, **Dağıt** de.
+4. Google Drive için izin ister. 4. adımdaki gibi izin ver.
+
+Adres değişmez, uygulamada başka bir şey yapman gerekmez.
+
 ---
 
 ## Bir şey ters giderse
@@ -107,6 +124,7 @@ Uygulama hemen Gmail'e bakar.
 |---|---|
 | **Köprü anahtarı tutmuyor** | Kod eksik yapıştırılmış ya da eski kod kalmış. Uygulamada **Köprü kodunu kopyala**'ya yeniden bas. Google'daki kodu silip yenisini yapıştır, kaydet. Sonra aşağıdaki "Kodu değiştirdim" adımlarını yap. |
 | **Köprü cevap vermedi** | 3. adımda **Erişimi olan kullanıcılar: Herkes** seçilmemiş. Google'da **Dağıt → Yeni dağıtım** yap, bu sefer "Herkes"i seç, çıkan **yeni adresi** uygulamaya yapıştır. |
+| **Drive yedeği için köprü kodunu güncelle** | Google'daki kod eski. Yukarıdaki "Drive yedeği için kodu güncelle" adımlarını yap. |
 | **Gmail köprüsüne ulaşılamadı** | İnternetin var mı bak. Uygulamadaki adresin tamamı yapıştırılmış mı, sonu `/exec` ile bitiyor mu kontrol et. |
 | **Gmail kontrol edildi · yeni fatura yok** ama fatura gelmişti | **Ayarlar**'da halcinin vergi numarası doğru mu bak. "Faturayı gönderen e-posta adresi" ya da "Konuda geçen kelime" yazdıysan bunlar doğru mu bak. Fatura 14 günden eskiyse "Kaç gün geriye" kutusuna daha büyük bir sayı yaz. |
 
@@ -128,7 +146,7 @@ Hayır. Köprü tam da Claude olmadan çalışsın diye yapıldı. (Uygulamayı 
 Hayır. Sadece vergi numarası Ayarlar'daki halcininkiyle aynı olan faturalar hasat tablosuna girer. İkinci alıcı yazdıysan onunkiler kendi ayrı sayfasına gider. Diğer faturalara dokunulmaz.
 
 **Kayıtlarım nerede duruyor?**
-Uygulamayı nerede açtıysan o cihazda. Kaybolmasın diye ara ara **••• → Telefona yedek al** ile yedek al.
+Uygulamayı nerede açtıysan o cihazda. Köprü kuruluysa her gün bir kopyası Google Drive'ındaki **Sera Hasat Takip Yedekleri** klasörüne de gider. Telefon değişirse ya da kayıtlar silinirse oradaki en son dosyayı indirip **••• → Yedekten geri yükle** ile geri getirirsin.
 
 **Telefon değiştirirsem köprüyü yeniden kurmam gerekir mi?**
 Google tarafını hayır. Yedeğini yeni telefonda yüklersen köprü adresi ve anahtarı da gelir.

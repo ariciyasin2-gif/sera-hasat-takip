@@ -96,6 +96,8 @@ Bu yüzden şunlara dikkat et:
 - Tarayıcının geçmişini ve site verilerini silersen kayıtlar da silinir.
 - Başka bir telefonda ya da başka bir tarayıcıda açarsan kayıtların orada görünmez.
 
+**Google Drive'a otomatik yedek:** [Gmail köprüsünü](GMAIL-KOPRUSU.md) kurduysan uygulama her gün kayıtlarının bir kopyasını Google Drive'ındaki **Sera Hasat Takip Yedekleri** klasörüne kendiliğinden koyar, haftada bir de Excel tablosu koyar. Telefon değişse ya da kayıtlar silinse bile yedek orada durur.
+
 **Yedek al** (haftada bir yapman iyi olur):
 1. **••• → Telefona yedek al**'a dokun.
 2. Telefona bir yedek dosyası (.json) iner. iPhone'da **Dosyalar → İndirilenler**'de, Android'de **İndirilenler** klasöründe bulursun.

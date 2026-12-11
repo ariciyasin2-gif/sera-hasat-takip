@@ -223,10 +223,12 @@ function kopruAnahtar() {
   if (!ST().kopruAnahtar) { const a = new Uint8Array(18); crypto.getRandomValues(a); ST().kopruAnahtar = [...a].map(x => x.toString(16).padStart(2, '0')).join(''); save('Köprü anahtarı oluşturuldu'); }
   return ST().kopruAnahtar;
 }
-const kopruKod = () => `// Sera Hasat Takip · Gmail köprüsü
-// Bu kod SENİN Google hesabında çalışır. Sadece XML ekli e-postaların eklerini okur,
-// hiçbir şey silmez, göndermez, değiştirmez. Anahtarı bilmeyen kullanamaz.
+const kopruKod = () => `// Sera Hasat Takip · Gmail köprüsü ve Drive yedeği
+// Bu kod SENİN Google hesabında çalışır. Anahtarı bilmeyen kullanamaz.
+// Gmail: sadece XML ekli e-postaların eklerini okur; hiçbir e-postayı silmez, göndermez, değiştirmez.
+// Drive: sadece "Sera Hasat Takip Yedekleri" klasörüne yeni yedek dosyası ekler; hiçbir dosyayı silmez, değiştirmez.
 const ANAHTAR = '${kopruAnahtar()}';
+const KLASOR = 'Sera Hasat Takip Yedekleri';
 
 function doGet(e) {
   const p = (e && e.parameter) || {};
@@ -243,6 +245,17 @@ function doGet(e) {
     });
   });
   return cevap({faturalar: out});
+}
+
+function doPost(e) {
+  let p; try { p = JSON.parse(e.postData.contents); } catch (x) { return cevap({hata: 'istek'}); }
+  if (p.anahtar !== ANAHTAR) return cevap({hata: 'anahtar'});
+  if (p.islem !== 'yedek' || !p.json) return cevap({hata: 'istek'});
+  const ad = function (s) { return String(s || 'yedek').replace(/[^\\w.-]/g, '_').slice(0, 120); };
+  const it = DriveApp.getFoldersByName(KLASOR), k = it.hasNext() ? it.next() : DriveApp.createFolder(KLASOR);
+  k.createFile(ad(p.ad), p.json, 'application/json');
+  if (p.xlsx) k.createFile(Utilities.newBlob(Utilities.base64Decode(p.xlsx), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ad(p.xlsxAd)));
+  return cevap({tamam: true, klasor: k.getUrl()});
 }
 
 function cevap(o) {
@@ -360,7 +373,7 @@ async function gmailCheck(manual) {
    Claude içinde Gmail bağlayıcısıyla, Claude dışında Gmail köprüsüyle çalışır. */
 setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false); }, 5 * 60e3);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
-if (!hasClaude) setTimeout(() => gmailCheck(false), 1500);
+if (!hasClaude) { setTimeout(() => gmailCheck(false), 1500); setTimeout(() => driveBackup(false), 6000); }
 
 function AREA() { return String(ST().area || '').trim(); }
 function DON() { return Number(ST().donum) || 0; }
@@ -685,9 +698,9 @@ async function gdFolder(mcp, fresh) {
 }
 async function driveBackup(manual) {
   if (DEMO || gdBusy || !CNT(S)) return;
-  if (!manual && (!ready || S.settings.lastDrive === today())) return;
-  let mcp = null; try { mcp = await window.claude.use('mcp'); } catch (e) {}
-  if (!mcp) { if (manual) toast('Bu görünümde Drive kullanılamıyor'); return; }
+  if (!manual && ((db && !ready) || ST().ornek || S.settings.lastDrive === today())) return;
+  let mcp = null; if (hasClaude) try { mcp = await window.claude.use('mcp'); } catch (e) {}
+  if (!mcp) { if (KOPRU()) return kopruDrive(manual); if (manual) toast('Drive yedeği için Gmail köprüsünü kur: Menü → Ayarlar → E-fatura'); return; }
   gdBusy = true; if (manual) toast('Drive\'a yedekleniyor…');
   const x = new Date(), name = `SeraHasatTakip-uygulama-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}-${pad(x.getHours())}${pad(x.getMinutes())}.json`;
   const up = async fresh => gdPay(await mcp.callTool(GD, 'create_file', {title: name, parentId: await gdFolder(mcp, fresh), textContent: fullBackup(), contentMimeType: 'application/json', disableConversionToGoogleType: true}, {cache: false}));
@@ -704,6 +717,33 @@ async function driveBackup(manual) {
     save('Google Drive\'a yedeklendi'); soft();
     toast('Google Drive\'a yedeklendi' + (xl ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
   } catch (e) { S.settings.driveFails = (S.settings.driveFails || 0) + 1; if (manual) toast(gdMsg(e)); else status(gdMsg(e)); }
+  gdBusy = false;
+}
+/* Claude olmadan: yedeği kişinin kendi Google hesabındaki köprüye gönderir, köprü Drive'a yazar */
+async function kopruDrive(manual) {
+  if (!manual && navigator.onLine === false) return;
+  gdBusy = true; if (manual) toast('Drive\'a yedekleniyor…');
+  const x = new Date(), ad = `SeraHasatTakip-uygulama-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}-${pad(x.getHours())}${pad(x.getMinutes())}.json`;
+  const lx = S.settings.lastDriveXl, body = {anahtar: ST().kopruAnahtar || '', islem: 'yedek', ad, json: fullBackup()};
+  if (manual || !lx || -dayDiff(lx) >= 7) {
+    try { const b = new Uint8Array(await buildXlsx().arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
+      body.xlsx = btoa(bin); body.xlsxAd = ad.replace('-uygulama-', '-tablo-').replace(/\.json$/, '.xlsx'); } catch (e) {}
+  }
+  let m = '';
+  try {
+    const r = await fetch(KOPRU(), {method: 'POST', body: JSON.stringify(body), redirect: 'follow'});
+    if (!r.ok) throw 'ag';
+    let j; try { j = await r.json(); } catch (e) { throw 'eski'; }
+    if (j && j.hata === 'anahtar') throw 'anahtar';
+    if (!j || !j.tamam) throw 'eski';
+    S.settings.lastDrive = today(); S.settings.driveFails = 0; if (body.xlsx) S.settings.lastDriveXl = today();
+    save('Google Drive\'a yedeklendi'); soft();
+    if (manual) toast('Google Drive\'a yedeklendi' + (body.xlsx ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
+  } catch (e) {
+    S.settings.driveFails = (S.settings.driveFails || 0) + 1;
+    m = e === 'anahtar' ? 'Drive yedeği alınamadı: köprü anahtarı tutmuyor' : e === 'eski' ? 'Drive yedeği için köprü kodunu güncelle: Ayarlar → Köprü kodunu kopyala, Google\'da yapıştırıp yeni sürüm olarak dağıt' : 'Drive yedeği alınamadı: internet bağlantısını kontrol et';
+    if (manual) toast(m); else status(m);
+  }
   gdBusy = false;
 }
 function bkBanner() {
@@ -1101,7 +1141,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
     <button id="m-ay">Ayarlar<small>Ürün, halci, kesinti oranı, sera alanı, e-fatura · ${esc([URUN(), ST().halci ? HALCI() : '', '%' + num(ST().kesinti || 0, 1)].filter(Boolean).join(' · '))}</small></button>
     ${hasClaude ? `<button id="m-ab">Otomatik yedekler<small>Her gün buluta kendiliğinden alınır · geri dönmek için</small></button>` : ''}
     <button id="m-tr">Silinen kayıtlar<small>${(S.trash || []).length} kayıt · geri getirilebilir</small></button>
-    ${hasClaude ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${S.settings.lastDrive ? 'son ' + fd(S.settings.lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
+    ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${S.settings.lastDrive ? 'son ' + fd(S.settings.lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
     <button id="m-bk">Telefona yedek al<small>Tüm sezonlar, tek dosya (.json) · ${S.settings.lastExport ? 'son ' + fd(S.settings.lastExport) : 'henüz alınmadı'}</small></button>
     <button id="m-rs">Yedekten geri yükle<small>Bu telefondaki kayıtların yerine geçer</small></button>
     <button id="m-xl">Tümünü Excel'e aktar<small>Hasat, çekler, masraflar ve faturalar · .xlsx</small></button>
