@@ -392,7 +392,8 @@ async function gmailCheck(manual) {
         if (d && d.seasons) lastCloud = d;
         if (d && d.seasons && JSON.stringify(d) !== JSON.stringify(S)) { if (ready && CNT(d) < CNT(S) - 1) bkSave('k' + Date.now(), S, 'Bu cihazdaki daha dolu hali korundu'); S = d; if (!S.invoices) S.invoices = []; ayriSet(); cache(); soft(); }
         if (!snap.metadata.fromCache) status('Tüm kayıtlar güncel · ' + hm());
-        if (!ready) { ready = true; importInbox(); gmailCheck(); setTimeout(autoBackup, 3000); setTimeout(() => driveBackup(false), 6000); }
+        /* Telefonun eski kopyasıyla (önbellek) başlanmaz: buluttan güncel hal gelmeden hiçbir şey buluta yazılmaz, fatura eklenmez */
+        if (!ready && !snap.metadata.fromCache) { ready = true; importInbox(); gmailCheck(); setTimeout(autoBackup, 3000); setTimeout(() => driveBackup(false), 6000); }
       } else if (!snap.metadata.fromCache && !ready) { ready = true; push(); importInbox(); gmailCheck(); }
     }, e => { clearTimeout(tm); status('Bulut bağlantısı kesildi (' + (e && e.code) + '); kayıtlar bu cihazda'); });
     db.collection('inbox').onSnapshot(q => { inbox = q.docs.map(d => d.data()); importInbox(); }, () => {});
