@@ -438,10 +438,10 @@ function selam() {
 }
 function gunOzet() {
   const P = [], hs = inS(S.harvests), kg = d => sum(hs.filter(x => x.date === d), x => x.kg);
-  const bug = kg(today()), dun = hs.length ? kg(hs.map(x => x.date).filter(d => dayDiff(d) === -1)[0] || '') : 0;
+  const bug = kg(today()), dun = hs.length ? kg(hs.map(x => x.date).filter(d => d && dayDiff(d) === -1)[0] || '') : 0;
   if (bug) P.push(`Bugün ${num(bug, 0)} kg hasat girdin`); else if (dun) P.push(`Dün ${num(dun, 0)} kg hasat girdin`);
   const w = SH().filter(s => s.season === S.active && !s.no);
-  if (w.length) P.push(`${num(sum(w, s => s.kasa), 0)} kasanın faturası bekleniyor`);
+  const wk = sum(w, s => s.kasa); if (w.length) P.push(wk > 0 ? `${num(wk, 0)} kasanın faturası bekleniyor` : `${w.length} götürmenin faturası bekleniyor`);
   /* Yaklaşan çekler zaten üstteki sarı uyarıda görünüyor, burada tekrar yazılmaz */
   return P.length ? P.map(esc).join(' · ') : 'Bugün için bekleyen bir iş yok.';
 }
