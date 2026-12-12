@@ -5,7 +5,7 @@
 Uygulamanın tamamı baştan sona gözden geçirildi. Düzeltilenler:
 
 - **Telefonda otomatik yedek.** Uygulama artık her gün bu telefonda da bir yedek alıyor. Örnek verileri yüklemeden ya da bir yedek dosyasını yüklemeden önce şimdiki halin de saklanıyor. Yanlışlıkla üstüne yazarsan **••• → Otomatik yedekler**'den geri dönebilirsin.
-- **Aynı hasat iki kez sayılmıyor.** Hasadı elle girip fiyatı tahmini yazdıysan ya da boş bıraktıysan, fatura gelince fatura gelince aynı hasat tabloya ikinci kez ekleniyordu. Artık kilosu aynıysa faturayla eşleşiyor; fiyatı ve net tutarı faturadakiyle güncelleniyor.
+- **Aynı hasat iki kez sayılmıyor.** Hasadı elle girip fiyatı tahmini yazdıysan ya da boş bıraktıysan, fatura gelince aynı hasat tabloya ikinci kez ekleniyordu. Artık kilosu aynıysa faturayla eşleşiyor; fiyatı ve net tutarı faturadakiyle güncelleniyor.
 - **Yeni sezonda eski faturalar karışmıyor.** Yeni sezon başlatınca eski sezonun faturaları yeni sezonun halci hesabında "kalan borç" gibi görünüyordu. Düzeldi.
 - **Faturası gelen hasatın tutarı faturaya göre.** Gmail köprüsüyle gelen faturada, eşleşen hasatın net tutarı artık faturadaki net tutar oluyor.
 - **İkinci alıcının kasaları eşleşiyor.** Gmail köprüsüyle gelen ikinci alıcı faturaları, o alıcıya giden kasalarla artık eşleşiyor.
