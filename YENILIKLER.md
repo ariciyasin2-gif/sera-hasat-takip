@@ -1,5 +1,10 @@
 # Yenilikler
 
+## Aralık 2026 · Yazdıkların kaybolmaz, silmeden önce sorar
+
+- **Formda yazdıkların artık silinmiyor.** Hasat girerken uygulama arkada Gmail'e bakar ya da yedek alırsa sayfa yenileniyordu. Klavyeyi kapatınca yarım kalan formdaki kg ve fiyat siliniyordu. Artık yerinde kalıyor.
+- **Silmeden önce soruyor.** Kayıt ayrıntısındaki ve düzeltme formundaki **Sil** düğmesi artık önce "silinsin mi?" diye soruyor. Yanlışlıkla silinen bir kayıt olursa yine **••• → Silinen kayıtlar**'dan geri getirebilirsin.
+
 ## Aralık 2026 · Google Drive'a otomatik yedek
 
 Gmail köprüsü kuruluysa uygulama artık **her gün kayıtlarının bir yedeğini Google Drive'ına** koyuyor. Haftada bir de Excel tablosu koyuyor. Yedekler Drive'ında **Sera Hasat Takip Yedekleri** klasöründe durur.

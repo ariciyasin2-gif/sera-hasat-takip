@@ -75,8 +75,17 @@ function save(msg) {
   push();
 }
 const editing = () => { const a = document.activeElement; return a && /INPUT|SELECT|TEXTAREA/.test(a.tagName) && a.closest('form'); };
-function soft() { if (editing() || document.querySelector('.dlg')) deferred = true; else render(); }
-document.addEventListener('focusout', () => setTimeout(() => { if (deferred && !editing() && !document.querySelector('.dlg')) { deferred = false; render(); } }, 50));
+/* Arka planda gelen güncellemeler (Gmail, bulut, yedek) sayfayı yenilerken formda yazılanları silmesin */
+function keepRender() {
+  const box = x => x.type === 'checkbox' || x.type === 'radio';
+  const keep = [...document.querySelectorAll('#view form input, #view form select, #view form textarea')].filter(x => x.id && (box(x) ? x.checked !== x.defaultChecked : x.value !== x.defaultValue)).map(x => [x.id, box(x) ? x.checked : x.value]);
+  const ed = ui.edit && ui.edit.id; render();
+  if (!keep.length || (ui.edit && ui.edit.id) !== ed) return;
+  keep.forEach(([id, v]) => { const x = document.getElementById(id); if (!x) return; if (typeof v === 'boolean') x.checked = v; else x.value = v; });
+  if ($('#h-kg')) calcH();
+}
+function soft() { if (editing() || document.querySelector('.dlg')) deferred = true; else keepRender(); }
+document.addEventListener('focusout', () => setTimeout(() => { if (deferred && !editing() && !document.querySelector('.dlg')) { deferred = false; keepRender(); } }, 50));
 
 /* ---------- Faturalar: halcinin e-faturası → hasat ---------- */
 const DED = {HKSKOMISYON: 'Komisyon', HKSKOMISYONKDV: 'Komisyon KDV', HKSGVTEVKIFAT: 'Gelir vergisi stopajı', HKSDIGERMASRAFLAR: 'Diğer masraflar', HKSDIGERKDV: 'Diğer masraf KDV', HKSRUSUM: 'Hal rüsumu', HKSBAGKUR: 'Bağkur kesintisi', HKSBAGKURTEVKIFAT: 'Bağ-Kur prim kesintisi', HKSBORSA: 'Borsa tescil'};
@@ -1042,7 +1051,7 @@ document.addEventListener('click', e => {
   if (a === 'snooze') { try { localStorage.setItem('seraTakip.bkSnooze', String(Date.now() + 3 * 864e5)); } catch (e) {} render(); return; }
   if (a === 'more') { ui.more = !ui.more; render(); }
   if (a === 'cancel') { ui.edit = null; render(); }
-  if (a === 'delete') { remove(ui.edit.t, ui.edit.id); return; }
+  if (a === 'delete') { const e = ui.edit; confirmDlg('Kayıt silinsin mi?', 'Silinen kayıtlar menüsünden geri getirilebilir.', 'Sil', () => remove(e.t, e.id)); return; }
   if (a === 'season-save') { const s = season(); s.name = $('#s-name').value.trim() || s.name; s.start = $('#s-start').value || s.start; save('Sezon kaydedildi'); render(); toast('Sezon kaydedildi'); }
   if (a === 'season-new') dialog(`<h3>Yeni sezon</h3><p class="note" style="font-size:15px">${esc(season().name)} kapanır ve arşive geçer. Kayıtları silinmez, Sezonlar sekmesinden her zaman açılabilir.</p>
     <label for="n-name">Yeni sezonun adı</label><input id="n-name" value="${new Date().getFullYear() + 1} Bahar sezonu"><div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">Başlat</button></div>`,
@@ -1090,7 +1099,7 @@ function hDetail(id) {
     ${cell('Tutar (net TL)', TL(x.net), 1)}${cell('Toplam (net TL)', TL(run))}
   </div>${invDetail(x)}<div class="dact"><button class="sec" data-close style="margin-right:auto">Kapat</button><button class="sec ed" id="d-ed">Düzelt</button><button class="sec del" id="d-del">Sil</button></div></div>`, d => {
     d.querySelector('#d-ed').onclick = () => { d.remove(); ui.edit = {t: 'h', id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); };
-    d.querySelector('#d-del').onclick = () => { d.remove(); remove('h', id); };
+    d.querySelector('#d-del').onclick = () => { d.remove(); confirmDlg('Hasat kaydı silinsin mi?', `${fd(x.date)} · ${num(x.kg, 0)} kg. Silinen kayıtlar menüsünden geri getirilebilir.`, 'Sil', () => remove('h', id)); };
   });
 }
 const TK = {h: 'Hasat', e: 'Masraf', p: 'Tahsilat', t: 'Diğer alıcı ödemesi'};
