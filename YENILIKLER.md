@@ -1,5 +1,9 @@
 # Yenilikler
 
+## Aralık 2026 · Ekrana tam sığıyor
+
+- Ana ekrana eklenen uygulamada sayfa artık sağa sola kaymıyor; uzun tutarlar ve çek satırları ekrandan taşmıyor. Kayıtların hiçbiri değişmedi, sadece görünüm düzeltildi.
+
 ## Aralık 2026 · Seni adınla selamlıyor
 
 - Uygulamayı açınca Hasat sayfasının üstünde saate göre bir selam çıkıyor: "Günaydın", "İyi günler", "İyi akşamlar" ya da "İyi geceler".
