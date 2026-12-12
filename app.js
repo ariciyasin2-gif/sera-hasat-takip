@@ -430,6 +430,21 @@ function dtile(s) {
   return `<div class="dt"><b>${d.getDate()}</b><span>${MONTHS[d.getMonth()]}</span></div>`;
 }
 const ro = () => season().closed ? `<div class="alert"><b>${esc(season().name)} kapalı</b>Eski bir sezonu görüntülüyorsunuz. <a href="#sezonlar" style="color:inherit;font-weight:700">Sezonlar</a> sekmesinden güncel sezona dönebilirsiniz.</div>` : '';
+/* ---------- Açılış selamı: saate göre selam ve günün kısa özeti ---------- */
+function selam() {
+  const h = new Date().getHours(), ad = String(ST().ad || '').trim();
+  const s = h >= 5 && h < 11 ? 'Günaydın' : h >= 11 && h < 17 ? 'İyi günler' : h >= 17 && h < 22 ? 'İyi akşamlar' : 'İyi geceler';
+  return esc(ad ? s + ', ' + ad : s);
+}
+function gunOzet() {
+  const P = [], hs = inS(S.harvests), kg = d => sum(hs.filter(x => x.date === d), x => x.kg);
+  const bug = kg(today()), dun = hs.length ? kg(hs.map(x => x.date).filter(d => dayDiff(d) === -1)[0] || '') : 0;
+  if (bug) P.push(`Bugün ${num(bug, 0)} kg hasat girdin`); else if (dun) P.push(`Dün ${num(dun, 0)} kg hasat girdin`);
+  const w = SH().filter(s => s.season === S.active && !s.no);
+  if (w.length) P.push(`${num(sum(w, s => s.kasa), 0)} kasanın faturası bekleniyor`);
+  /* Yaklaşan çekler zaten üstteki sarı uyarıda görünüyor, burada tekrar yazılmaz */
+  return P.length ? P.map(esc).join(' · ') : 'Bugün için bekleyen bir iş yok.';
+}
 const hero = (t, p) => `<section class="hero"><div><p class="kick">${esc(season().name)}</p><h2>${t}</h2><p>${p}</p></div></section>`;
 const stat = (label, val, on, small) => `<div class="stat${on ? ' on' : ''}"><span>${label}</span><b>${val}</b>${small ? `<small>${small}</small>` : ''}</div>`;
 const btns = (label, editing) => `<div class="btns">${editing ? '<button type="button" class="sec" data-act="cancel">Vazgeç</button>' : ''}<button class="pri">${label}</button>${editing ? '<button type="button" class="sec del" data-act="delete">Sil</button>' : ''}</div><p class="err" id="err"></p>`;
@@ -442,7 +457,7 @@ function vHasat() {
   const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kime ? esc(x.kime) + ' · ' : ''}${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
   const lastPrice = list.find(x => x.price)?.price;
   const k = S.settings.kesinti;
-  return ro() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero('Hasat', (URUN() ? esc(URUN()) + ' hasadınızı' : 'Hasadınızı') + ' ve satışlarınızı bir arada takip edin.') +
+  return ro() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
   `<div class="stats">${stat('Toplam hasat', KG(t.kg), true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>
   <button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
   <div class="mini${ui.more ? '' : ' hid'}">
@@ -921,7 +936,8 @@ async function deliverBlob(name, blob) {
 /* ---------- Kurulum ve ayarlar ---------- */
 function ayarAlan() {
   const s = ST(), v = k => esc(s[k] == null ? '' : s[k]);
-  return `<label for="k-urun">Ne yetiştiriyorsun?</label><input id="k-urun" placeholder="Örn. kabak, domates, biber" value="${v('urun')}">
+  return `<label for="k-ad">Adın</label><input id="k-ad" autocomplete="given-name" placeholder="İsteğe bağlı · açılışta seni adınla selamlar" value="${v('ad')}">
+  <label for="k-urun">Ne yetiştiriyorsun?</label><input id="k-urun" placeholder="Örn. kabak, domates, biber" value="${v('urun')}">
   <p class="note">Faturalarda bu ürünün satırları hasat tablosuna eklenir. Boş bırakırsan bütün satırlar eklenir.</p>
   <label for="k-halci">Malı verdiğin halci / komisyoncu</label><input id="k-halci" placeholder="Örn. 12 numara" value="${v('halci')}">
   <div class="row2"><div><label for="k-kes">Halci kesintisi (%)</label><input id="k-kes" inputmode="decimal" value="${s.kesinti == null ? '12,8' : esc(num(s.kesinti, 1))}"></div>
@@ -953,7 +969,7 @@ function ayarOku(root) {
   if (gg !== null && !(gg >= 1 && gg <= 365)) return 'Gün sayısını 1 ile 365 arasında yaz.';
   const kp = g('k-kopru'), eskiKp = KOPRU(), eskiV = [VKN('halciVkn'), VKN('ayriVkn'), ST().gmailFrom || '', ST().gmailKonu || '', ST().gmailGun || null].join('|');
   if (kp && !/^https:\/\/script\.google(usercontent)?\.com\/\S+$/.test(kp)) return 'Gmail köprüsü adresi https://script.google.com/macros/s/…/exec biçiminde olmalı.';
-  Object.assign(ST(), {urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp});
+  Object.assign(ST(), {ad: g('k-ad'), urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp});
   const yeniV = [hv, av, gf, g('k-gkonu'), gg ? Math.round(gg) : null].join('|');
   if (kp !== eskiKp || yeniV !== eskiV) { gm.state = ''; const m = gmLoad(); delete m.last; if (yeniV !== eskiV) delete m.msgs; gmSave(m); if (kp || (hasClaude && (hv || av))) setTimeout(() => gmailCheck(true), 400); }
   return '';

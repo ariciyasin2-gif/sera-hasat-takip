@@ -1,5 +1,11 @@
 # Yenilikler
 
+## Aralık 2026 · Seni adınla selamlıyor
+
+- Uygulamayı açınca Hasat sayfasının üstünde saate göre bir selam çıkıyor: "Günaydın", "İyi günler", "İyi akşamlar" ya da "İyi geceler".
+- **••• → Ayarlar**'da en üstteki **Adın** kutusuna adını yazarsan selam adınla çıkar (örneğin "Günaydın, Hasan"). İsteğe bağlı; adın sadece senin telefonunda kalır.
+- Selamın altında günün kısa özeti var: bugün ya da dün girdiğin hasat, faturası beklenen kasalar. Bekleyen bir şey yoksa "Bugün için bekleyen bir iş yok" yazar.
+
 ## Aralık 2026 · Kayıtların daha güvende, hesaplar daha doğru
 
 Uygulamanın tamamı baştan sona gözden geçirildi. Düzeltilenler:
