@@ -21,8 +21,8 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
-                      fail = '', cloud = false, withGet = false } = {}) {
-  const nodes = {}, notices = [], writes = [], downloads = [];
+                      fail = '', cloud = false, withGet = false, transactions = true } = {}) {
+  const events = {}, nodes = {}, notices = [], writes = [], downloads = [];
   const node = () => ({ classList: { add: noop, remove: noop, toggle: noop }, style: {},
     append: noop, remove: noop, setAttribute: noop, addEventListener: noop, querySelector: node });
   const document = {
@@ -30,14 +30,28 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     querySelectorAll: () => [], createElement: node, addEventListener: noop,
     body: { append: t => notices.push(t.innerHTML) }
   };
-  let listen, ayriListen, dbFail = fail; const docs = new Map(), calls = [];
+  let listen, ayriListen, ayriError, dbFail = fail; const docs = new Map(), calls = [];
   const db = {
+    ...(transactions ? { async runTransaction(fn) {
+      for (let i = 0; i < 6; i++) {
+        const before = docs.get('state/main');
+        let staged;
+        const result = await fn({
+          get: async ref => ({ exists: !!before, data: () => structuredClone(before) }),
+          set: (ref, value) => { staged = () => ref.set(value); }
+        });
+        if (docs.get('state/main') !== before) continue;
+        if (staged) await staged();
+        return result;
+      }
+      throw Error('Eşzamanlı yazma');
+    }} : {}),
     doc: p => ({
       onSnapshot: fn => { if (p === 'state/main') listen = fn; },
       set: async data => { if (dbFail === 'db:' + p.split('/')[0]) throw new Error('yazılamadı'); writes.push({ p, data }); docs.set(p, JSON.parse(JSON.stringify(data))); },
       ...(withGet ? { get: async () => ({ exists: docs.has(p), data: () => JSON.parse(JSON.stringify(docs.get(p))) }) } : {})
     }),
-    collection: n => ({ onSnapshot: fn => { if (n === 'ayri') ayriListen = fn; } }),
+    collection: n => ({ onSnapshot: (fn, err) => { if (n === 'ayri') { ayriListen = fn; ayriError = err; } } }),
     callTool: async (srv, tool, args) => { calls.push({ tool, args }); return { payload: { id: 'x', files: [{ id: 'f' }] } }; }
   };
   const window = { SEED: state('seed'), addEventListener: noop };
@@ -52,15 +66,17 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
   };
   vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {},
     Blob, crypto: require('node:crypto').webcrypto, URL: { createObjectURL(blob) { downloads.push(blob); return 'blob:test'; } },
-    setTimeout: noop, clearTimeout: noop, setInterval: noop, addEventListener: noop },
+    setTimeout: noop, clearTimeout: noop, setInterval: noop, addEventListener: (k, fn) => { events[k] = fn; } },
     { filename: 'app.js' });
   await tick();
   return {
     api: window.api, store, nodes, notices, writes, downloads, docs, calls, failDb: x => { dbFail = x; }, ayri: list => ayriListen({ docs: list.map(x => ({ data: () => x })) }),
-    status: () => nodes['#sync'].textContent,
+    status: () => nodes['#sync'].textContent, ayriError: () => ayriError(),
+    storageEvent: () => events.storage({key, newValue:store.get(key)}),
     saved: () => JSON.parse(store.get(key)).harvests[0].id,
     async snapshot(data, metadata = {}) {
       assert.equal(typeof listen, 'function');
+      if (data && !metadata.fromCache && !metadata.hasPendingWrites) docs.set('state/main', structuredClone(data));
       await listen({ exists: !!data, data: () => data, metadata });
       await tick();
     }
@@ -375,4 +391,146 @@ test('Art arda iki geri yüklemede ilk önceki hal de bulutta kalır', async () 
   const prev = [...b.docs.keys()].filter(k => k.startsWith('backups/onceki-'));
   assert.equal(prev.length, 2);
   assert.deepEqual(prev.map(k => ids(b.docs.get(k).state)).sort(), ['h1', 'h5']);
+});
+
+test('İki yeni sekme storage olayı ulaşmadan art arda yazarsa ikisi de kalır', async () => {
+  const a = await boot(), b = await boot({ store: a.store });
+  a.api.state.harvests.push({id:'A',season:'s1',kg:1});
+  b.api.state.harvests.push({id:'B',season:'s1',kg:2});
+  a.api.save(); b.api.save();
+  assert.equal(ids(JSON.parse(a.store.get(key))), 'A,B,local');
+});
+
+test('Okuma ile yazma arasında gelen cihaz kaydı işlem tekrarında korunur', async () => {
+  const b = await synced();
+  b.api.state.harvests.push({id:'A',season:'s1',kg:1});
+  b.api.save();
+  b.docs.set('state/main', two('h1','B'));
+  await tick();
+  assert.equal(ids(b.docs.get('state/main')), 'A,B,h1');
+  assert.equal(ids(b.api.state), 'A,B,h1');
+});
+
+test('İşlem desteği yoksa sunucu ezilmez ve yerel değişiklik bekler', async () => {
+  const b = await synced({transactions:false});
+  b.api.state.harvests.push({id:'A',season:'s1',kg:1});
+  b.api.save(); await tick();
+  assert.equal(ids(b.docs.get('state/main')), 'h1');
+  assert.equal(ids(JSON.parse(b.store.get(key))), 'A,h1');
+  assert.ok(b.store.get(key+'.pending'));
+  assert.match(b.status(), /bekliyor/);
+});
+
+test('Aynı faturadan iki cihazın ürettiği hasat bir kez sayılır, elle girilen kalır', async () => {
+  const b = await boot(), base = two('manual');
+  const device = id => ({...two('manual'), invoices:[{no:'F',vkn:'111',added:id,links:[]}],
+    harvests:[...base.harvests,{id,season:'s1',kg:100,invoiceNo:'F',net:900}]});
+  const m = b.api.merge3(base,device('A'),device('B'));
+  assert.equal(m.clash.length,0);
+  assert.equal(ids(m.data),'B,manual');
+  assert.equal(m.data.harvests.reduce((a,h)=>a+(h.net||0),0),900);
+  assert.equal(m.data.invoices[0].added,'B');
+});
+
+test('Ayrı faturalar okunamadıysa eksik Drive yedeği başarı sayılmaz', async () => {
+  const b = await synced();
+  b.ayriError();
+  await b.api.driveBackup(true);
+  assert.ok(!b.calls.some(c => c.tool === 'create_file'));
+  assert.ok(!b.api.state.settings.lastDrive);
+});
+
+const bill = () => ({no:'F1',vkn:'111',date:'2026-01-02',lines:[{qty:1,price:20,amount:20,item:'Kabak'}],gross:20,payable:18,deductions:[]});
+test('Başka alıcıya giden hasat aynı fiyat ve kiloda bile bağlanmaz', async () => {
+  const b = await boot(), s = b.api.state;
+  s.settings.halci='Ana';
+  Object.assign(s.harvests[0],{kime:'Başka',price:20,net:17});
+  const before = JSON.stringify(s.harvests[0]);
+  assert.ok(b.api.importInvoice(bill()));
+  assert.equal(s.invoices[0].links.length,0);
+  assert.equal(JSON.stringify(s.harvests[0]),before);
+});
+for (const price of [10,20]) test('İki olası hasatta elle inceleme beklenir, fiyat '+price, async () => {
+  const b = await boot({raw:JSON.stringify(two('A','B'))}), s=b.api.state;
+  s.harvests.forEach(h=>Object.assign(h,{price,net:9}));
+  const before=JSON.stringify(s.harvests);
+  assert.ok(b.api.importInvoice(bill()));
+  assert.equal(JSON.stringify(s.harvests),before);
+  assert.equal(s.invoices[0].links.length,0);
+  assert.equal(s.invoices[0].left.length,1);
+});
+
+test('İki cihaz aynı hasadı işlem sırasında farklı güncellerse seçim beklenir', async () => {
+  const b = await synced();
+  b.api.state.harvests[0].kg = 9;
+  b.api.save();
+  const other = two('h1'); other.harvests[0].kg = 8;
+  b.docs.set('state/main', other);
+  await tick();
+  assert.equal(b.api.conflict,true);
+  assert.equal(b.api.state.harvests[0].kg,9);
+  assert.equal(b.docs.get('state/main').harvests[0].kg,8);
+});
+
+test('Düzenlenmiş otomatik hasat sessizce atılmaz, seçilen tek tutar kalır', async () => {
+  const b = await boot(), base = two('manual');
+  const device = (id,net) => ({...base,invoices:[{no:'F',vkn:'111',added:id,links:[]}],
+    harvests:[...base.harvests,{id,season:'s1',kg:100,invoiceNo:'F',net,created:'a',updated:id==='A'?'b':'a'}]});
+  const a=device('A',910), remote=device('B',900);
+  const m=b.api.merge3(base,a,remote);
+  assert.equal(m.clash.length,1);
+  for (const choice of ['mine','theirs']) {
+    const result=b.api.merge3(base,a,remote,{[m.clash[0].id]:choice});
+    assert.equal(result.clash.length,0);
+    assert.equal(result.data.harvests.length,2);
+    const h=result.data.harvests.find(x=>x.id===result.data.invoices[0].added);
+    assert.equal(h.net,choice==='mine'?910:900);
+  }
+});
+
+test('Tek uygun hasat otomatik eşleşmeye devam eder', async () => {
+  const b=await boot();
+  Object.assign(b.api.state.harvests[0],{price:20,net:18});
+  assert.ok(b.api.importInvoice(bill()));
+  assert.equal(b.api.state.invoices[0].links[0].harvestIds[0],'local');
+  assert.equal(b.api.state.harvests.length,1);
+});
+
+test('Tek satır ve toplamı aynı iki satır arasında seçim otomatik yapılmaz', async () => {
+  const b=await boot({raw:JSON.stringify(two('a','b','c'))});
+  b.api.state.harvests.forEach((h,i)=>Object.assign(h,{price:20,kg:i?0.5:1}));
+  b.api.importInvoice(bill());
+  assert.equal(b.api.state.invoices[0].links.length,0);
+  assert.equal(b.api.state.invoices[0].left.length,1);
+  assert.equal(b.api.state.harvests.length,3);
+});
+
+test('Geçersiz ayrı fatura Drive yedeğinden sessizce çıkarılmaz', async () => {
+  const b=await synced();
+  b.ayri([{no:'A'},{}]);
+  await b.api.driveBackup(true);
+  assert.ok(!b.calls.some(c=>c.tool==='create_file'));
+  assert.ok(!b.api.state.settings.lastDrive);
+});
+
+test('Aynı kaydı farklı değiştiren iki sekme sessiz seçim yapmaz', async () => {
+  const a = await boot(), b = await boot({store:a.store});
+  a.api.state.harvests[0].kg = 8;
+  b.api.state.harvests[0].kg = 9;
+  assert.equal(a.api.save(),true);
+  assert.equal(b.api.save(),false);
+  assert.equal(JSON.parse(a.store.get(key)).harvests[0].kg,8);
+  assert.equal(b.api.state.harvests[0].kg,9);
+  assert.match(b.status(),/çakışma/);
+});
+
+test('Diğer sekmeyle aynı değişiklik sonrasında yeni düzenleme engellenmez', async () => {
+  const a=await boot(), b=await boot({store:a.store});
+  a.api.state.harvests[0].kg=8;
+  b.api.state.harvests[0].kg=8;
+  a.api.save();
+  b.storageEvent();
+  b.api.state.harvests[0].kg=9;
+  assert.equal(b.api.save(),true);
+  assert.equal(JSON.parse(a.store.get(key)).harvests[0].kg,9);
 });
