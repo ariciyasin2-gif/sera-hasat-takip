@@ -72,6 +72,11 @@ if (!S.invoices) S.invoices = [];
 /* ---------- Ayarlar: her kullanıcı kendi ürününü, halcisini ve alıcısını yazar ---------- */
 const hasClaude = !!(window.claude && window.claude.use);
 const ST = () => S.settings || (S.settings = {});
+const bridgeWarning = 'Mevcut Gmail köprüsü korunuyor. Farklı bağlantı ayarları nedeniyle işlem durduruldu.';
+function bridgeChanged(current, incoming) {
+  const a = current?.settings || {}, b = incoming?.settings || {};
+  return !DEMO && !!a.kopru && (a.kopru !== b.kopru || (!!a.kopruAnahtar && a.kopruAnahtar !== b.kopruAnahtar));
+}
 const URUN = () => String(ST().urun || '').trim();
 const HALCI = () => String(ST().halci || '').trim() || 'Halci';
 const AYRI = () => String(ST().ayri || '').trim();
@@ -102,7 +107,7 @@ function resolveTab(baseText, localText, otherText, picks) {
     if (seenRaw !== baseText || canonical(S) !== localText || localStorage.getItem(KEY) !== otherText) return false;
     const other = JSON.parse(otherText);
     const merged = merge3(JSON.parse(baseText), S, other, picks, true);
-    if (merged.clash.length || !validState(merged.data)) return false;
+    if (merged.clash.length || !validState(merged.data) || bridgeChanged(other, merged.data) || bridgeChanged(S, merged.data)) return false;
     // İki kopya birlikte saklanamadığında seçim uygulanmaz.
     const at = stamp(), copies = [S, other].map((state, i) => ({
       id: 'sekme-' + at + '-' + i, at, day: today(), counts: cnts(state), state,
@@ -156,6 +161,7 @@ function tabMerge() {
     const o = JSON.parse(seenRaw), t = JSON.parse(cur);
     if (!validState(o) || !validState(t)) throw Error();
     const m = merge3(o, S, t, {}, true);
+    if (bridgeChanged(t, m.data)) { tabWarning = bridgeWarning; return false; }
     if (m.clash.length || !validState(m.data)) {
       tabWarning = 'Diğer sekmeyle çakışma var. Bu sekme kaydedilmedi. Kapatmadan önce yedek indirip kayıtları karşılaştırın.';
       return false;
@@ -327,6 +333,7 @@ function mergeCloud(d) {
 }
 function acceptCloud(data, dropOk) {
   const previous = S;
+  if (bridgeChanged(previous, data)) { ready = false; status(bridgeWarning); return false; }
   const changed = canonical(data) !== canonical(previous);
   if (changed) {
     // Önceki sürümün henüz eşitleme işareti olmayan kayıtlarını da koru.
@@ -471,11 +478,13 @@ async function push() {
           if (!validState(r)) throw new Error('Geçersiz bulut kaydı');
           if (!r.invoices) r.invoices = [];
           if (!base || canonical(r) !== canonical(base)) return r;
+          if (bridgeChanged(r, c)) throw new Error(bridgeWarning);
         }
         tx.set(ref, c);
         return null;
       });
       if (remote) {
+        if (bridgeChanged(S, remote)) { ready = false; status(bridgeWarning); return; }
         lastCloud = remote;
         const m = base && merge3(base, S, remote);
         if (!m || m.clash.length || !validState(m.data)) return showConflict(m ? m.clash : []);
@@ -526,6 +535,9 @@ function preserveBridge(previous, incoming) {
 }
 async function restoreState(data, why, msg) {
   if (!validState(data)) { toast('Yedek geçersiz. Kayıtlar değiştirilmedi.'); return false; }
+  const next = JSON.parse(JSON.stringify(data));
+  preserveBridge(S, next);
+  if (bridgeChanged(S, next)) { toast(bridgeWarning); return false; }
   const before = S, snapshot = JSON.stringify(before);
   if (!await bkSave('onceki', before, why)) {
     toast('Güvenlik yedeği alınamadı. Kayıtlar değiştirilmedi.'); return false;
@@ -533,8 +545,7 @@ async function restoreState(data, why, msg) {
   if (before !== S || snapshot !== JSON.stringify(S)) {
     toast('Kayıtlar değişti. Geri yüklemeyi yeniden deneyin.'); return false;
   }
-  S = JSON.parse(JSON.stringify(data));
-  preserveBridge(before, S);
+  S = next;
   if (!S.invoices) S.invoices = [];
   if (!save(msg)) { S = before; return false; }
   ui.edit = null;
@@ -897,6 +908,7 @@ async function gmailCheck(manual) {
           return;
         }
         if (!d.invoices) d.invoices = [];
+        if (bridgeChanged(S, d)) { ready = false; status(bridgeWarning); return; }
         lastCloud = d;
         if (pendingCloud && canonical(d) !== canonical(S)) { const mr = mergeCloud(d); if (mr === true) return; return showConflict(Array.isArray(mr) ? mr : []); }
         acceptCloud(d);
@@ -1547,6 +1559,7 @@ function ayarOku(root) {
   if (gg !== null && !(gg >= 1 && gg <= 365)) return 'Gün sayısını 1 ile 365 arasında yaz.';
   const kp = g('k-kopru'), eskiKp = KOPRU(), eskiV = [VKN('halciVkn'), VKN('ayriVkn'), ST().gmailFrom || '', ST().gmailKonu || '', ST().gmailGun || null].join('|');
   if (kp && !/^https:\/\/script\.google(usercontent)?\.com\/\S+$/.test(kp)) return 'Gmail köprüsü adresi https://script.google.com/macros/s/…/exec biçiminde olmalı.';
+  if (eskiKp && kp !== eskiKp && !window.confirm('Gmail ve Drive köprüsünü değiştirmek istediğinizden emin misiniz? Mevcut bağlantı ayarlarını korumak için iptal edin.')) return 'Mevcut köprü korundu.';
   Object.assign(ST(), {ad: g('k-ad'), urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp});
   const yeniV = [hv, av, gf, g('k-gkonu'), gg ? Math.round(gg) : null].join('|');
   if (kp !== eskiKp || yeniV !== eskiV) { gm.state = ''; const m = gmLoad(); delete m.last; if (yeniV !== eskiV) delete m.msgs; gmSave(m); if (kp || (hasClaude && (hv || av))) setTimeout(() => gmailCheck(true), 400); }

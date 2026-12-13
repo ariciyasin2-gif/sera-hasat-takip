@@ -659,7 +659,21 @@ test('Sürüm değişiminde ve eski yedekten dönüşte aynı köprünün anahta
 test('Köprü anahtarı farklı adrese, farklı firmaya veya kapatılmış köprüye aktarılmaz',async()=>{
   for(const old of [{kopru:'https://script.google.com/macros/s/OTHER/exec'},{halciVkn:'222'},{halciVkn:'111',kopru:''}]){
     const b=await boot({raw:JSON.stringify({...state('x'),settings:{kopru:'https://script.google.com/macros/s/TEST/exec',kopruAnahtar:'TEST-KEY',halciVkn:'111'}})});
-    assert.ok(await b.api.restoreState({...state('y'),settings:old},'test','test'));
-    assert.ok(!b.api.state.settings.kopruAnahtar);
+    const before=b.store.get(key);
+    assert.equal(await b.api.restoreState({...state('y'),settings:old},'test','test'),false);
+    assert.equal(b.store.get(key),before);
+    assert.equal(b.api.state.settings.kopruAnahtar,'TEST-KEY');
   }
+});
+
+test('Köprüsüz bulut veya örnek veri mevcut köprüyü kaldıramaz',async()=>{
+  const settings={kopru:'https://script.google.com/macros/s/TEST/exec',kopruAnahtar:'TEST-KEY'};
+  const raw=JSON.stringify({...state('x'),settings});
+  const b=await boot({raw,cloud:true});
+  await b.snapshot(state('other'));
+  assert.equal(b.api.ready,false);
+  assert.equal(b.store.get(key),raw);
+  assert.equal(await b.api.restoreState({...state('demo'),settings:{ornek:true}},'test','test'),false);
+  assert.equal(b.store.get(key),raw);
+  assert.equal(b.writes.length,0);
 });
