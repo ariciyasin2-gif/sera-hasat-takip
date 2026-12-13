@@ -17,7 +17,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   .replace(/^render\(\);\s*$/m, `
     render = () => {};
-    window.api = { save, done, restoreState, merge3, driveBackup, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict} };
+    window.api = { save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict} };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
@@ -51,7 +51,7 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     removeItem: k => store.delete(k)
   };
   vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {},
-    Blob, URL: { createObjectURL(blob) { downloads.push(blob); return 'blob:test'; } },
+    Blob, crypto: require('node:crypto').webcrypto, URL: { createObjectURL(blob) { downloads.push(blob); return 'blob:test'; } },
     setTimeout: noop, clearTimeout: noop, setInterval: noop, addEventListener: noop },
     { filename: 'app.js' });
   await tick();
@@ -282,4 +282,45 @@ test('Drive yedeği ayrı alıcı faturaları yüklenmeden gönderilmez', async 
   const f = b.calls.find(c => c.tool === 'create_file' && c.args.textContent);
   assert.ok(f);
   assert.equal(JSON.parse(f.args.textContent).ayriFaturalar.length, 1);
+});
+
+/* ---------- 6-8 ---------- */
+test('Sadece giden kasa ya da ikinci alıcı kaydı olan cihaz da yedeklenir', async () => {
+  const b = await boot();
+  const onlyShip = { ...state('x'), harvests: [], shipments: [{ id: 'g1', date: '2026-01-01', kasa: 10, to: 'ana' }] };
+  const onlyAyri = { ...state('x'), harvests: [], ayriKayit: [{ no: 'T1', lines: [], deductions: [] }] };
+  assert.equal(b.api.CNT(onlyShip), 1);
+  assert.equal(b.api.CNT(onlyAyri), 1);
+  assert.equal(await b.api.bkSave('g2026-01-01', onlyShip, 'Test'), true);
+  assert.equal(await b.api.bkSave('g2026-01-02', onlyAyri, 'Test'), true);
+  assert.equal(JSON.parse(b.store.get(backups)).length, 2);
+});
+
+test('Farklı firmaların aynı numaralı faturaları ayrı sayılır, aynı fatura tekrar eklenmez', async () => {
+  const b = await boot();
+  const inv = (vkn, uuid, no = 'ABC2026000000001') => ({ no, uuid, vkn, date: '2026-01-05', lines: [{ item: 'KABAK', qty: '10', price: '20', amount: '200' }], deductions: [], gross: '200', payable: '180' });
+  assert.equal(b.api.sameInv(inv('111', 'u1'), inv('222', 'u2')), false);
+  assert.equal(b.api.sameInv(inv('111', null), inv('222', null)), false);
+  assert.equal(b.api.sameInv(inv('111', 'U1'), inv('111', 'u1')), true);
+  assert.equal(b.api.sameInv(inv('111', null), inv('111', null)), true);
+  assert.equal(b.api.importInvoice(inv('111', 'u1')), true);
+  assert.equal(b.api.importInvoice(inv('222', 'u2')), true);
+  assert.equal(b.api.importInvoice(inv('111', 'u1')), false);
+  assert.equal(b.api.state.invoices.length, 2);
+  assert.equal(b.api.known(inv('333', 'u3')), false);
+  assert.equal(b.api.known(inv('222', 'u2')), true);
+});
+
+test('Güncellemede yalnızca uygulamanın kendi eski önbellekleri silinir', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8');
+  const on = {}, deleted = [];
+  const keys = ['sera-hasat-takip-v1', 'sera-hasat-takip-v2', 'baska-uygulama-v3', 'workbox-precache'];
+  const self = { addEventListener: (n, f) => on[n] = f, skipWaiting: noop, clients: { claim: noop }, location: { origin: 'https://x' } };
+  const caches = { keys: async () => keys, delete: async k => { deleted.push(k); return true; }, open: async () => ({ addAll: async () => {} }) };
+  vm.runInNewContext(src, { self, caches, fetch: noop, URL });
+  const cur = src.match(/'(sera-hasat-takip-v\d+)'/)[1];
+  keys.push(cur);
+  let wait; on.activate({ waitUntil: p => wait = p });
+  await wait;
+  assert.deepEqual(deleted.sort(), ['sera-hasat-takip-v1', 'sera-hasat-takip-v2']);
 });

@@ -97,7 +97,8 @@ function lbkSave(path, data, why) {
   return false;
 }
 /* ---------- Veri güvenliği: otomatik yedekler ---------- */
-const CNT = x => x ? (x.harvests || []).length + (x.expenses || []).length + (x.payments || []).length + (x.invoices || []).length + (x.tpay || []).length : 0;
+/* Yedek ve eksilme kontrolü için bütün kayıt türleri sayılır (giden kasa ve ikinci alıcı kayıtları dahil) */
+const CNT = x => x ? ['harvests', 'expenses', 'payments', 'invoices', 'tpay', 'shipments', 'ayriKayit'].reduce((t, k) => t + (Array.isArray(x[k]) ? x[k].length : 0), 0) : 0;
 const cnts = x => ({hasat: (x.harvests || []).length, masraf: (x.expenses || []).length, tahsilat: (x.payments || []).length, fatura: (x.invoices || []).length});
 let lastCloud = null;
 async function bkSave(path, data, why) {
@@ -110,7 +111,7 @@ async function bkSave(path, data, why) {
 }
 async function bkSaveVerified(path, data, why) {
   if (!await bkSave(path, data, why)) return false;
-  if (!db) return lbkList().some(x => x.id === path && CNT(x.state) === CNT(data));
+  if (!db) { const x = lbkList()[0]; return !!x && canonical(x.state) === canonical(data); }
   try { const g = typeof db.doc('backups/' + path).get === 'function' ? await db.doc('backups/' + path).get() : null; return !g || (g.exists && CNT((g.data() || {}).state) === CNT(data)); } catch (e) { return false; }
 }
 async function autoBackup() {
@@ -150,7 +151,7 @@ const VOLATILE = new Set(['updated', 'importedAt', 'matched']);
 const strip = x => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => !VOLATILE.has(k))) : x;
 const same = (a, b) => canonical(strip(a)) === canonical(strip(b));
 const RCOLS = ['seasons', 'harvests', 'expenses', 'payments', 'invoices', 'shipments', 'tpay', 'trash', 'ayriKayit'];
-const RKEY = {invoices: x => x.no, ayriKayit: x => x.no, trash: x => (x.t || '') + ':' + (x.item && x.item.id) + ':' + (x.at || '')};
+const RKEY = {invoices: x => (x.vkn || '') + ':' + x.no, ayriKayit: x => (x.vkn || '') + ':' + x.no, trash: x => (x.t || '') + ':' + (x.item && x.item.id) + ':' + (x.at || '')};
 /* base: iki cihazın en son ortak gördüğü bulut hali. Aynı kayıt iki yerde farklı değiştiyse birleştirilmez, çakışma sayılır. */
 function merge3(base, mine, theirs) {
   const out = JSON.parse(JSON.stringify(theirs)), clash = [], dupInv = new Set(), mineOnly = new Set();
@@ -385,7 +386,7 @@ function harvestFromLines(inv, idx, net) {
   S.harvests.push(h); return h.id;
 }
 function importInvoice(raw) {
-  if (!raw || !raw.no || !Array.isArray(raw.lines) || S.invoices.some(i => i.no === raw.no)) return false;
+  if (!raw || !raw.no || !Array.isArray(raw.lines) || S.invoices.some(i => sameInv(i, raw))) return false;
   if (raw.vkn && VKN('halciVkn') && raw.vkn !== VKN('halciVkn')) return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw.date || '')) return false; /* tarihsiz bozuk fatura eklenmez, diğerlerini de durdurmaz */
   const inv = JSON.parse(JSON.stringify(raw)), {links, left} = linkInvoice(inv);
@@ -430,7 +431,7 @@ function invRows(inv) {
 }
 function importInbox() {
   if (!ready) return;
-  const fresh = inbox.filter(x => x && x.no && !S.invoices.some(i => i.no === x.no)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+  const fresh = inbox.filter(x => x && x.no && !S.invoices.some(i => sameInv(i, x))).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   let n = 0; fresh.forEach(x => { try { if (importInvoice(x)) n++; } catch (e) {} });
   if (n) { const saved = save(n + ' yeni fatura tabloya eklendi'); soft(); if (saved) toast(n + ' yeni fatura eklendi'); }
 }
@@ -483,7 +484,15 @@ function mimeXmls(raw) {
   }
   return out;
 }
-const known = no => S.invoices.some(i => i.no === no) || inbox.some(i => i.no === no) || ayri.some(i => i.no === no);
+/* Aynı fatura mı: UUID varsa UUID, yoksa satıcı vergi numarası + fatura numarası birlikte. Farklı firmaların aynı numaralı faturaları ayrı sayılır. */
+function sameInv(a, b) {
+  if (!a || !b || !a.no || !b.no) return false;
+  const ua = String(a.uuid || '').toLowerCase(), ub = String(b.uuid || '').toLowerCase();
+  if (ua && ub) return ua === ub;
+  if (a.vkn && b.vkn && String(a.vkn) !== String(b.vkn)) return false;
+  return a.no === b.no;
+}
+const known = x => S.invoices.some(i => sameInv(i, x)) || inbox.some(i => sameInv(i, x)) || ayri.some(i => sameInv(i, x));
 function gmMsg(e) {
   const c = e && e.code;
   if (c === 'needs_reauth') return 'Gmail bağlantısı yenilenmeli: claude.ai → Ayarlar → Bağlayıcılar';
@@ -557,14 +566,14 @@ async function kopruCheck(manual) {
   gm.busy = true; gm.state = 'Gmail kontrol ediliyor…'; soft();
   let added = 0, tAdded = 0;
   try {
-    const atla = [...S.invoices, ...ayri].map(i => i.no).filter(Boolean).slice(-80).join(',');
+    const atla = ''; /* dosya adına göre atlama yok: başka firmanın aynı numaralı faturası atlanmasın; tekrarlar aşağıda ayıklanır */
     const r = await fetch(u + (u.includes('?') ? '&' : '?') + new URLSearchParams({anahtar: ST().kopruAnahtar || '', q: GQ(), atla}), {redirect: 'follow'});
     if (!r.ok) throw {k: 'ag'};
     let j; try { j = await r.json(); } catch (e) { throw {k: 'izin'}; }
     if (j && j.hata === 'anahtar') throw {k: 'anahtar'};
     for (const f of (j && j.faturalar) || []) {
       const x = String(f && f.xml || ''), raw = ublParse(x.slice(Math.max(0, x.indexOf('<'))));
-      if (!raw || !raw.no || !Array.isArray(raw.lines) || known(raw.no)) continue;
+      if (!raw || !raw.no || !Array.isArray(raw.lines) || known(raw)) continue;
       const col = hv && raw.vkn === hv ? 'ana' : av && raw.vkn === av ? 'ayri' : null; if (!col) continue;
       raw.messageId = f.id; raw.source = 'gmail-kopru';
       if (col === 'ana') { try { if (importInvoice(raw)) added++; } catch (e) {} }
@@ -603,11 +612,13 @@ async function gmailCheck(manual) {
           const files = (m.attachments || []).map(x => x.filename || '').filter(f => /\.xml$/i.test(f)).map(f => f.replace(/\.xml$/i, ''));
           t = th[m.id] = {nos: [...new Set(files)]};
         }
-        if (t.done || (t.nos.length && t.nos.every(known))) continue;
+        if (t.done) continue;
         const a = await mcp.callTool(GM, 'get_message', {messageId: m.id, messageFormat: 'RAW'}, {cache: false});
         const rw = rawOf(a), xmls = rw ? mimeXmls(rw) : [];
+        /* Boş ya da okunamayan yanıt işlenmiş sayılmaz; sonraki kontrollerde yeniden denenir (en çok 10 kez) */
+        if (!rw || (t.nos.length && !xmls.length)) { t.fail = (t.fail || 0) + 1; if (t.fail >= 10) t.done = true; continue; }
         for (const xml of xmls) {
-          const raw = ublParse(xml); if (!raw || !raw.no || known(raw.no)) continue;
+          const raw = ublParse(xml); if (!raw || !raw.no || known(raw)) continue;
           const col = hv && raw.vkn === hv ? 'inbox' : av && raw.vkn === av ? 'ayri' : null; if (!col) continue;
           raw.messageId = m.id; raw.source = 'app-gmail';
           await db.doc(col + '/' + raw.no).set(raw);
@@ -884,7 +895,8 @@ function submitP() {
   const v = {date: $('#p-date').value, type, party: $('#p-party').value.trim(), amount, due: type === 'cheque' ? $('#p-due').value || null : null, status,
     no: $('#p-no').value.trim(), bank: $('#p-bank').value.trim(), note: $('#p-note').value.trim(), updated: stamp()};
   if (ui.edit && !S.payments.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
-  if (ui.edit) { const x = S.payments.find(x => x.id === ui.edit.id); if (status === 'collected' && !x.collectedOn) v.collectedOn = today(); Object.assign(x, v); }
+  if (ui.edit) { const x = S.payments.find(x => x.id === ui.edit.id); /* Tahsil tarihi durumla birlikte güncellenir: beklemeye ya da karşılıksıza alınan çekte silinir */
+    v.collectedOn = status === 'collected' ? (x.status === 'collected' && x.collectedOn ? x.collectedOn : today()) : status === 'not_applicable' ? v.date : null; Object.assign(x, v); }
   else S.payments.push({id: uid(), season: S.active, created: stamp(), collectedOn: status === 'collected' || status === 'not_applicable' ? v.date : null, ...v});
   done(ui.edit ? 'Tahsilat güncellendi' : 'Tahsilat kaydedildi');
 }
@@ -944,7 +956,7 @@ function dueBanner() {
 
 /* ---------- Ayrı tutulan ikinci alıcı: ayrı sayfa, hiçbir hesaba katılmaz ---------- */
 let ayri = [], ayriDb = [];
-function ayriSet(list) { if (list) ayriDb = list; const ek = [...(S.ayriKayit || []), ...(S.ornekAyri || [])]; ayri = [...ayriDb, ...ek.filter((x, k) => x && x.no && !ayriDb.some(y => y.no === x.no) && ek.findIndex(y => y && y.no === x.no) === k)]; }
+function ayriSet(list) { if (list) ayriDb = list; const ek = [...(S.ayriKayit || []), ...(S.ornekAyri || [])]; ayri = [...ayriDb, ...ek.filter((x, k) => x && x.no && !ayriDb.some(y => sameInv(y, x)) && ek.findIndex(y => sameInv(y, x)) === k)]; }
 /* ---------- Fatura hesap kontrolü (faturaya dokunmaz, sadece kontrol eder) ---------- */
 const KURAL = 'her satırın kg × fiyatı, brüt, oranı yazan her kesinti ve net tek tek hesaplandı';
 const BASE = {HKSKOMISYONKDV: 'HKSKOMISYON', HKSDIGERKDV: 'HKSDIGERMASRAFLAR'};
@@ -991,7 +1003,8 @@ function chkCard(list, kind) {
   ${bad.length ? `<ul class="list" style="margin-top:8px">${bad.map(x => `<li><button class="it" data-chk="${kind}:${esc(x.i.no)}">${dtile(x.i.date)}<div class="lm"><b style="color:var(--red)">${esc(x.i.no)}</b><span>${x.p.join('<br>')}</span></div></button><button class="sec" style="min-height:44px;font-size:14px" data-chkok="${esc(x.i.no)}">Tamam</button></li>`).join('')}</ul>` : ''}</section>`;
 }
 const fullBackup = () => JSON.stringify({...S, ayriFaturalar: ayriDb, ...(ayriErr && !tReady ? {ayriEksik: true} : {})}, null, 1);
-function exportBackup() { ST().lastExport = today(); save('Telefona yedek alındı'); render(); const x = new Date(); deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json'); }
+/* Yedek tarihi ancak dosya gerçekten kaydedilince/paylaşılınca güncellenir; iptal edilirse değişmez */
+async function exportBackup() { const x = new Date(); if (!await deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json')) return; ST().lastExport = today(); save('Telefona yedek alındı'); render(); }
 /* ---------- Google Drive: her gün bir kopya "Sera Hasat Takip Yedekleri" klasörüne ---------- */
 const GD = 'Google Drive', GD_DIR = 'Sera Hasat Takip Yedekleri', FOLDER = 'application/vnd.google-apps.folder';
 let gdBusy = false, ayriErr = false;
@@ -1200,16 +1213,16 @@ setTimeout(dlGet, 0);
 async function deliverBlob(name, blob) {
   const dl = await dlGet();
   if (dl) {
-    try { await dl.save({filename: name, data: blob}); toast('Dosya hazır: ' + name); return; }
+    try { await dl.save({filename: name, data: blob}); toast('Dosya hazır: ' + name); return true; }
     catch (e) { const c = e && e.code;
-      if (c === 'declined') { toast('İndirme iptal edildi'); return; }
-      if (c === 'rate_limited') { toast('Bir indirme penceresi zaten açık; biraz sonra tekrar dene'); return; }
-      if (c === 'host_unavailable') { toast('Bu uygulama dosya kaydedemiyor; sayfayı tarayıcıda açıp tekrar dene'); return; }
-      if (c === 'too_large') { toast('Dosya çok büyük'); return; } }
+      if (c === 'declined') { toast('İndirme iptal edildi'); return false; }
+      if (c === 'rate_limited') { toast('Bir indirme penceresi zaten açık; biraz sonra tekrar dene'); return false; }
+      if (c === 'host_unavailable') { toast('Bu uygulama dosya kaydedemiyor; sayfayı tarayıcıda açıp tekrar dene'); return false; }
+      if (c === 'too_large') { toast('Dosya çok büyük'); return false; } }
   }
-  try { const f = new File([blob], name, {type: blob.type}); if (navigator.canShare && navigator.canShare({files: [f]})) { await navigator.share({files: [f], title: name}); return; } } catch (e) { if (e.name === 'AbortError') return; }
-  const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  try { const f = new File([blob], name, {type: blob.type}); if (navigator.canShare && navigator.canShare({files: [f]})) { await navigator.share({files: [f], title: name}); return true; } } catch (e) { if (e.name === 'AbortError') { toast('İndirme iptal edildi'); return false; } }
+  try { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000); return true; } catch (e) { toast('Dosya indirilemedi'); return false; }
 }
 
 /* ---------- Kurulum ve ayarlar ---------- */
@@ -1375,7 +1388,10 @@ document.addEventListener('click', e => {
   if (a === 'season-save') { const s = season(); s.name = $('#s-name').value.trim() || s.name; s.start = $('#s-start').value || s.start; const saved = save('Sezon kaydedildi'); render(); if (saved) toast('Sezon kaydedildi'); }
   if (a === 'season-new') dialog(`<h3>Yeni sezon</h3><p class="note" style="font-size:15px">${esc(season().name)} kapanır ve arşive geçer. Kayıtları silinmez, Sezonlar sekmesinden her zaman açılabilir.</p>
     <label for="n-name">Yeni sezonun adı</label><input id="n-name" value="${new Date().getFullYear() + 1} Bahar sezonu"><div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">Başlat</button></div>`,
-    d => d.querySelector('#ok').onclick = () => { bkSave('onceki', S, 'Yeni sezon öncesi'); season().closed = today(); const id = 's' + uid().slice(0, 8); S.seasons.push({id, name: d.querySelector('#n-name').value.trim() || 'Yeni sezon', start: today(), closed: null}); S.active = id; d.remove(); save('Yeni sezon başladı'); location.hash = 'hasat'; render(true); });
+    d => d.querySelector('#ok').onclick = async () => { const ok = d.querySelector('#ok'); if (ok.disabled) return; ok.disabled = true; const snap = canonical(S);
+      if (!await bkSaveVerified('onceki', S, 'Yeni sezon öncesi')) { ok.disabled = false; toast('Güvenlik yedeği alınamadı; yeni sezon açılmadı. Kayıtlar değişmedi.'); return; }
+      if (snap !== canonical(S)) { ok.disabled = false; toast('Kayıtlar bu arada değişti; tekrar dene.'); return; }
+      season().closed = today(); const id = 's' + uid().slice(0, 8); S.seasons.push({id, name: d.querySelector('#n-name').value.trim() || 'Yeni sezon', start: today(), closed: null}); S.active = id; d.remove(); save('Yeni sezon başladı'); location.hash = 'hasat'; render(true); });
 });
 function remove(t, id) {
   const arr = S[ARR[t]] || (S[ARR[t]] = []), i = arr.findIndex(x => x.id === id); if (i < 0) { ui.edit = null; render(); return; } const [gone] = arr.splice(i, 1);

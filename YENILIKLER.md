@@ -1,5 +1,15 @@
 # Yenilikler
 
+## Aralık 2026 · Yedekler, faturalar ve çekler için düzeltmeler
+
+- Sadece giden kasa ya da ikinci alıcı kaydı olan telefonlar da artık her gün yedekleniyor.
+- Uygulama güncellenirken aynı sitedeki başka uygulamaların telefondaki dosyalarına dokunulmuyor.
+- Farklı firmaların aynı numaralı faturaları artık ayrı sayılıyor; biri "zaten var" diye atlanmıyor.
+- Gmail'den boş ya da okunamayan yanıt gelirse o e-posta atlanmıyor, sonraki kontrollerde yeniden okunuyor.
+- Yeni sezon, ancak güvenlik yedeği alınıp kontrol edildikten sonra açılıyor; yedek alınamazsa hiçbir şey değişmiyor.
+- Telefona yedek alırken indirmeyi iptal edersen "son yedek" tarihi değişmiyor.
+- Tahsil edilmiş bir çeki yeniden "Bekliyor" ya da "Karşılıksız" yaparsan eski tahsil tarihi siliniyor; Excel ve CSV'de de yanlış tarih kalmıyor.
+
 ## Aralık 2026 · İki telefon, kapalı sezonlar ve yedekler daha güvenli
 
 - Kapattığın sezonun hasatlarına artık yeni gelen faturalar dokunmuyor; eski sezonun fiyatı ve geliri değişmiyor.
