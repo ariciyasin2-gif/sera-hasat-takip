@@ -688,11 +688,13 @@ const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || (b.create
 function totals(id = S.active) {
   const h = S.harvests.filter(x => x.season === id), e = S.expenses.filter(x => x.season === id), p = S.payments.filter(x => x.season === id);
   const kg = sum(h, x => x.kg), net = sum(h, x => x.net), gross = sum(h, x => x.price ? x.kg * x.price : sum(x.lines || [], l => l.amount));
+  /* Ortalama fiyat sadece fiyatı belli satışlardan: fiyatı girilmemiş hasadın kilosu ortalamayı düşürmez, ayrıca gösterilir */
+  const fiyatli = x => Number(x.price) > 0 || (x.lines || []).length > 0, pk = h.filter(fiyatli), priced = sum(pk, x => x.kg), pricedGross = sum(pk, x => x.price ? x.kg * x.price : sum(x.lines || [], l => l.amount)), waitKg = sum(h.filter(x => !fiyatli(x)), x => x.kg);
   const valid = p.filter(x => x.status !== 'bounced');
   const received = sum(valid, x => x.amount);
   const pending = valid.filter(x => x.type === 'cheque' && x.status === 'pending');
   const overdue = pending.filter(x => x.due && x.due < today());
-  return {h, e, p, kg, net, gross, cut: gross - net, exp: sum(e, x => x.amount), received, cash: sum(valid.filter(x => x.status === 'collected' || x.status === 'not_applicable'), x => x.amount),
+  return {h, e, p, kg, net, gross, priced, pricedGross, waitKg, cut: gross - net, exp: sum(e, x => x.amount), received, cash: sum(valid.filter(x => x.status === 'collected' || x.status === 'not_applicable'), x => x.amount),
     pending: sum(pending, x => x.amount), overdue, owed: net - received};
 }
 
@@ -733,7 +735,7 @@ function vHasat() {
   `<div class="stats">${stat('Toplam hasat', KG(t.kg), true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>
   <button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
   <div class="mini${ui.more ? '' : ' hid'}">
-    <div><span>Ortalama fiyat</span><b>${TL(t.kg ? t.gross / t.kg : 0)}/kg</b></div>
+    <div><span>Ortalama fiyat</span><b>${t.priced ? TL(t.pricedGross / t.priced) + '/kg' : '—'}</b>${t.waitKg ? `<small style="display:block;color:var(--mut);font-size:12px">${num(t.waitKg, 0)} kg fiyat bekliyor</small>` : ''}</div>
     <div><span>Kesinti (%${num(k, 1)})</span><b>${TL(t.cut, 0)}</b></div>
     <div><span>Hasat günü</span><b>${t.h.length} gün</b></div>
     <div><span>Halciden alınan</span><b>${TL(t.received, 0)}</b></div>

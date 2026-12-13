@@ -1,5 +1,10 @@
 # Yenilikler
 
+## Aralık 2026 · Ortalama fiyat doğru gösteriliyor
+
+- "Diğer özetler"deki **Ortalama fiyat** artık sadece fiyatı belli satışlardan hesaplanıyor. Örneğin 100 kg'ı 20 TL'den sattıysan ve 100 kg'ın fiyatı henüz belli değilse, ortalama 10 TL değil 20 TL görünür.
+- Fiyatı henüz girilmemiş kilo, ortalamanın altında ayrıca yazıyor ("100 kg fiyat bekliyor"). Fiyatı girilince o kilo da ortalamaya kendiliğinden katılır.
+
 ## Aralık 2026 · Yedekler, faturalar ve çekler için düzeltmeler
 
 - Sadece giden kasa ya da ikinci alıcı kaydı olan telefonlar da artık her gün yedekleniyor.
