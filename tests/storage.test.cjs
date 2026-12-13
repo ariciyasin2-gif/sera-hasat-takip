@@ -17,6 +17,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   .replace(/^render\(\);\s*$/m, `
     render = () => {};
+    window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, canonical, get base(){return seenRaw},
+      stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
     window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict} };
   `);
 
@@ -26,7 +28,7 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
   const node = () => ({ classList: { add: noop, remove: noop, toggle: noop }, style: {},
     append: noop, remove: noop, setAttribute: noop, addEventListener: noop, querySelector: node });
   const document = {
-    querySelector: q => q === '.toast' || q === '.dlg' ? null : nodes[q] ??= node(),
+    querySelector: q => q === '.toast' || q === '.dlg' || q === '#fa' ? null : nodes[q] ??= node(),
     querySelectorAll: () => [], createElement: node, addEventListener: noop,
     body: { append: t => notices.push(t.innerHTML) }
   };
@@ -64,7 +66,7 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     },
     removeItem: k => store.delete(k)
   };
-  vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {},
+  vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {}, btoa, TextEncoder,
     Blob, crypto: require('node:crypto').webcrypto, URL: { createObjectURL(blob) { downloads.push(blob); return 'blob:test'; } },
     setTimeout: noop, clearTimeout: noop, setInterval: noop, addEventListener: (k, fn) => { events[k] = fn; } },
     { filename: 'app.js' });
@@ -72,7 +74,7 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
   return {
     api: window.api, store, nodes, notices, writes, downloads, docs, calls, failDb: x => { dbFail = x; }, ayri: list => ayriListen({ docs: list.map(x => ({ data: () => x })) }),
     status: () => nodes['#sync'].textContent, ayriError: () => ayriError(),
-    storageEvent: () => events.storage({key, newValue:store.get(key)}),
+    v:window.v20, storageEvent: () => events.storage({key, newValue:store.get(key)}),
     saved: () => JSON.parse(store.get(key)).harvests[0].id,
     async snapshot(data, metadata = {}) {
       assert.equal(typeof listen, 'function');
@@ -533,4 +535,113 @@ test('Diğer sekmeyle aynı değişiklik sonrasında yeni düzenleme engellenmez
   b.api.state.harvests[0].kg=9;
   assert.equal(b.api.save(),true);
   assert.equal(JSON.parse(a.store.get(key)).harvests[0].kg,9);
+});
+
+test('Bulut kimliği aynı numaralı satıcıları ayırır ve eski UUID olmayan kayıtları destekler', async () => {
+  const {invoiceDocId:id}= (await boot()).v;
+  const a={vkn:'111',no:'F/1'}, b={...a,vkn:'222'};
+  assert.notEqual(id(a),id(b));
+  assert.ok(!id(a).includes('/'));
+  assert.notEqual(id({...a,uuid:'U'}),id({...b,uuid:'U'}));
+  assert.equal(id({...a,uuid:'U'}),id({...a,uuid:'u'}));
+  assert.notEqual(id({...a,uuid:'U'}),id({...a,uuid:'V'}));
+});
+
+async function conflictingTabs() {
+  const a=await boot(), b=await boot({store:a.store});
+  b.v.ui.edit={t:'h',id:'local'};
+  a.api.state.harvests[0].kg=8; a.api.save();
+  b.storageEvent();
+  assert.equal(b.api.state.harvests[0].kg,1);
+  b.api.state.harvests[0].kg=9;
+  b.api.state.harvests.push({id:'extra',kg:1,season:'s1'});
+  assert.equal(b.api.save(),false);
+  return b;
+}
+for(const choice of ['mine','theirs']) test('Sekme seçimi iki yedek ve diğer kayıtları korur '+choice,async()=>{
+  const b=await conflictingTabs(), v=b.v;
+  assert.ok(v.resolveTab(v.base,v.canonical(b.api.state),b.store.get(key),{'harvests:local':choice}));
+  assert.equal(ids(b.api.state),'extra,local');
+  assert.equal(JSON.parse(b.store.get(key)).harvests[0].kg,choice==='mine'?9:8);
+  assert.deepEqual(JSON.parse(b.store.get(backups)).map(x=>x.state.harvests[0].kg),[9,8]);
+});
+test('Seçim sırasında diğer sekme yeniden değişirse üzerine yazılmaz', async()=>{
+  const b=await conflictingTabs(), v=b.v, old=b.store.get(key);
+  b.store.set(key,JSON.stringify(state('new')));
+  assert.equal(v.resolveTab(v.base,v.canonical(b.api.state),old,{'harvests:local':'mine'}),false);
+  assert.equal(b.saved(),'new');
+});
+test('Ayar çakışması da seçim gerektirir', async()=>{
+  const b=await boot(), a=state('x'), t=state('x');
+  a.settings.kesinti=10;t.settings.kesinti=12;
+  assert.equal(b.api.merge3(state('x'),a,t,{},true).clash[0].id,'settings:kesinti');
+});
+
+function editHarvest(b,kg,price){
+  b.v.ui.edit={t:'h',id:'local'};
+  for (const [k,v] of Object.entries({date:'2026-02-02',kg,price,area:'Yeni',kime:'',donum:'',kasa:''})) b.nodes['#h-'+k]={value:String(v)};
+  b.v.submitH();
+}
+test('Fatura bağlantısı kilo ve fiyat değişikliklerini durdurur',async()=>{
+  const b=await boot(),h=b.api.state.harvests[0];
+  Object.assign(h,{price:20,net:17,invoiceNo:'F'});
+  const original=JSON.stringify(h);
+  editHarvest(b,2,20); assert.equal(JSON.stringify(h),original);
+  editHarvest(b,1,21); assert.equal(JSON.stringify(h),original);
+  b.v.calcH();assert.match(b.nodes['#h-net'].innerHTML,/17/);
+});
+test('Eski çok fiyatlı faturada alan düzenlenir ve tutarlar aynen korunur',async()=>{
+  const b=await boot(),h=b.api.state.harvests[0];
+  Object.assign(h,{kg:'20',net:270,lines:[{amount:300}]});
+  editHarvest(b,20,'');
+  assert.equal(h.area,'Yeni');assert.equal(h.kg,'20');assert.equal(h.net,270);assert.equal(h.price,undefined);
+});
+test('Elle girilen hasat miktarı düzenlenebilir',async()=>{
+  const b=await boot(); editHarvest(b,2,20);
+  assert.equal(b.api.state.harvests[0].kg,2);
+  assert.equal(b.api.state.harvests[0].net,34.88);
+});
+test('Excel üretilemezse JSON başarısı ile Excel hatası birlikte görünür',async()=>{
+  const b=await synced();b.ayri([]);b.v.stubExcel(()=>{throw Error()});
+  await b.api.driveBackup(true);
+  assert.match(b.notices.join(' '),/JSON.*Excel.*alınamadı/);
+  assert.ok(b.api.state.settings.lastDrive);assert.ok(!b.api.state.settings.lastDriveXl);
+  assert.equal(await b.v.exportXlsx(),false);
+  assert.match(b.notices.join(' '),/Excel dosyası hazırlanamadı/);
+});
+for(const excel of [true,false,undefined]) test('Köprü Excel sonucunu ayrı bildirir '+excel, async()=>{
+  const b=await boot();
+  b.v.stubExcel(()=>new Blob(['test']));
+  b.v.setFetch(async()=>({ok:true,json:async()=>({tamam:true,excel})}));
+  await b.v.kopruDrive(true);
+  assert.ok(b.api.state.settings.lastDrive);
+  assert.equal(!!b.api.state.settings.lastDriveXl,excel===true);
+  assert.match(b.notices.join(' '),excel===true?/Excel.*da alındı/:excel===false?/Excel.*alınamadı/:/Excel.*belirsiz/);
+});
+
+test('Farklı UUID değerleri aynı numarada dahi birleşmez, eski kayıtta tek eşleşme korunur',async()=>{
+  const b=await boot(),base=state('x');
+  for(const c of ['invoices','ayriKayit']){
+    const a={no:'F1',vkn:'111',uuid:'abc'}, z={...a,uuid:'def'};
+    const out=b.api.merge3(base,{...base,[c]:[a]},{...base,[c]:[z]});
+    assert.equal(out.data[c].length,2);
+    const old={...base,[c]:[{no:'F1',vkn:'111'}]};
+    assert.equal(b.api.merge3(old,old,{...base,[c]:[a]}).data[c].length,1);
+  }
+});
+
+test('Drive yazıldıktan sonra cihaz dolarsa iki dosya sonucu da görülebilir',async()=>{
+  const b=await synced({fail:key});b.ayri([]);
+  b.v.stubExcel(()=>new Blob(['Excel']));
+  await b.api.driveBackup(true);
+  assert.match(b.notices.join(' '),/JSON.*Excel.*cihaza kaydedilemedi/);
+});
+
+test('İki sekmenin yedeği yazılamazsa seçim depodaki kaydı değiştirmez',async()=>{
+  const a=await boot(), b=await boot({store:a.store,fail:backups});
+  a.api.state.harvests[0].kg=4;a.api.save();
+  b.api.state.harvests[0].kg=6;
+  assert.equal(b.v.resolveTab(b.v.base,b.v.canonical(b.api.state),b.store.get(key),{'harvests:local':'mine'}),false);
+  assert.equal(JSON.parse(a.store.get(key)).harvests[0].kg,4);
+  assert.equal(b.api.state.harvests[0].kg,6);
 });
