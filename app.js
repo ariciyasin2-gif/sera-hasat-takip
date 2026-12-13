@@ -75,6 +75,8 @@ const HALCI = () => String(ST().halci || '').trim() || 'Halci';
 const AYRI = () => String(ST().ayri || '').trim();
 const KES = () => { const k = ST().kesinti; return k != null && k !== '' && Number(k) >= 0 && Number(k) < 100 ? Number(k) : 12.8; };
 /* Faturalar ve otomatik eklenen hasatlar her zaman açık (güncel) sezona girer; eski bir sezona bakılıyor olsa bile */
+/* Kapanmış sezonun kayıtlarına otomatik eşleştirme dokunmaz */
+const closedS = id => { const x = (S.seasons || []).find(y => y.id === id); return !!(x && x.closed); };
 const openSeason = () => ((S.seasons || []).filter(x => !x.closed).slice(-1)[0] || season()).id;
 const payShare = (amt, inv) => Number(inv.gross) > 0 ? r2(amt * Number(inv.payable) / Number(inv.gross)) : 0;
 const VKN = k => String(ST()[k] || '').replace(/\D/g, '');
@@ -84,7 +86,9 @@ let db = null, cloud = 'yok', inflight = false, again = false, lastMsg = 'Kayded
 const hm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 function status(t) { $('#sync').textContent = t; }
 function cache() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; }
+  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) {}
+  /* Yer kalmadıysa önce eşitleme için tutulan bulut kopyası silinir; asıl kayıt her zaman önceliklidir */
+  try { localStorage.removeItem(KEY + '.base'); localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; }
 }
 const lbkList = () => { try { return JSON.parse(localStorage.getItem(LBK)) || []; } catch (e) { return []; } };
 function lbkSave(path, data, why) {
@@ -103,6 +107,11 @@ async function bkSave(path, data, why) {
     catch (e) { return false; }
   }
   try { await db.doc('backups/' + path).set({at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))}); return true; } catch (e) { return false; }
+}
+async function bkSaveVerified(path, data, why) {
+  if (!await bkSave(path, data, why)) return false;
+  if (!db) return lbkList().some(x => x.id === path && CNT(x.state) === CNT(data));
+  try { const g = typeof db.doc('backups/' + path).get === 'function' ? await db.doc('backups/' + path).get() : null; return !g || (g.exists && CNT((g.data() || {}).state) === CNT(data)); } catch (e) { return false; }
 }
 async function autoBackup() {
   if (!CNT(S) || ST().ornek) return;
@@ -132,7 +141,64 @@ function canonical(data) {
   return JSON.stringify(data, (_, x) => x && typeof x === 'object' && !Array.isArray(x)
     ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x);
 }
-function acceptCloud(data) {
+/* ---------- Kayıt bazlı eşitleme: iki cihazın değişiklikleri kayıt kayıt birleşir ---------- */
+const BASEKEY = KEY + '.base';
+let syncBase = null;
+try { const b = JSON.parse(localStorage.getItem(BASEKEY)); if (validState(b)) syncBase = b; } catch (e) {}
+function setBase(d) { syncBase = JSON.parse(JSON.stringify(d)); try { localStorage.setItem(BASEKEY, JSON.stringify(d)); } catch (e) {} }
+const VOLATILE = new Set(['updated', 'importedAt', 'matched']);
+const strip = x => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => !VOLATILE.has(k))) : x;
+const same = (a, b) => canonical(strip(a)) === canonical(strip(b));
+const RCOLS = ['seasons', 'harvests', 'expenses', 'payments', 'invoices', 'shipments', 'tpay', 'trash', 'ayriKayit'];
+const RKEY = {invoices: x => x.no, ayriKayit: x => x.no, trash: x => (x.t || '') + ':' + (x.item && x.item.id) + ':' + (x.at || '')};
+/* base: iki cihazın en son ortak gördüğü bulut hali. Aynı kayıt iki yerde farklı değiştiyse birleştirilmez, çakışma sayılır. */
+function merge3(base, mine, theirs) {
+  const out = JSON.parse(JSON.stringify(theirs)), clash = [], dupInv = new Set(), mineOnly = new Set();
+  for (const c of RCOLS) {
+    const kf = RKEY[c] || (x => x.id), key = x => x && kf(x) != null ? String(kf(x)) : null;
+    const map = a => new Map((Array.isArray(a) ? a : []).filter(key).map(x => [key(x), x]));
+    const B = map(base[c]), M = map(mine[c]), T = map(theirs[c]);
+    if (!M.size && !B.size) continue;
+    let res = Array.isArray(out[c]) ? out[c].slice() : [];
+    const put = (k, v) => { const i = res.findIndex(x => key(x) === k); if (i >= 0) res[i] = JSON.parse(JSON.stringify(v)); else res.push(JSON.parse(JSON.stringify(v))); };
+    for (const [k, m] of M) {
+      const b = B.get(k), t = T.get(k);
+      if (b && same(m, b)) continue;
+      if (!b) {
+        if (!t) { put(k, m); if (c === 'harvests') mineOnly.add(k); }
+        else if (!same(m, t)) { if (c === 'invoices') dupInv.add(k); else if (c !== 'trash') clash.push(c + ':' + k); }
+        continue;
+      }
+      if (!t) { clash.push(c + ':' + k); continue; }
+      if (same(t, b) || same(t, m)) put(k, m); else clash.push(c + ':' + k);
+    }
+    for (const [k, b] of B) if (!M.has(k)) { const t = T.get(k); if (t && !same(t, b)) clash.push(c + ':' + k); else res = res.filter(x => key(x) !== k); }
+    out[c] = res;
+  }
+  /* Aynı fatura iki cihazda birden eklendiyse buluttaki kalır; bu cihazın o faturadan açtığı hasat tekrar eklenmez */
+  if (dupInv.size) out.harvests = out.harvests.filter(h => !(mineOnly.has(h.id) && dupInv.has(h.invoiceNo)));
+  const sb = base.settings || {}, sm = mine.settings || {}, st = theirs.settings || {}, so = out.settings = {...st};
+  for (const k of new Set([...Object.keys(sm), ...Object.keys(sb)])) {
+    if (canonical(sm[k]) === canonical(sb[k])) continue;
+    if (k === 'chkSeen') { so[k] = [...new Set([...(st[k] || []), ...(sm[k] || [])])]; continue; }
+    if (canonical(st[k]) === canonical(sb[k])) { if (k in sm) so[k] = sm[k]; else delete so[k]; }
+  }
+  for (const k of Object.keys(mine)) if (!RCOLS.includes(k) && k !== 'settings' && canonical(mine[k]) !== canonical(base[k]) && canonical(theirs[k]) === canonical(base[k])) out[k] = JSON.parse(JSON.stringify(mine[k]));
+  if (!(out.seasons || []).some(x => x.id === out.active)) out.active = theirs.active;
+  return {data: out, clash};
+}
+/* Bu cihazda gönderilmemiş değişiklik varken bulut değiştiyse: çakışma yoksa birleştir, varsa eşitlemeyi durdurup sor */
+function mergeCloud(d) {
+  if (!syncBase || conflict) return false;
+  const m = merge3(syncBase, S, d);
+  if (m.clash.length || !validState(m.data)) return false;
+  if (!acceptCloud(m.data)) return true;
+  setBase(d); lastCloud = d;
+  if (canonical(m.data) !== canonical(d)) { markPending(); push(); }
+  status('Diğer cihazdaki kayıtlarla birleştirildi · ' + hm());
+  return true;
+}
+function acceptCloud(data, dropOk) {
   const previous = S;
   const changed = canonical(data) !== canonical(previous);
   if (changed) {
@@ -147,7 +213,15 @@ function acceptCloud(data) {
         return false;
       }
     }
-    if (ready && CNT(data) < CNT(previous) - 1) bkSave('k' + Date.now(), previous, 'Bu cihazdaki daha dolu hali korundu');
+    if (ready && !dropOk && CNT(data) < CNT(previous) - 1) {
+      /* Buluttan gelen halde birden çok kayıt eksik: önce bu cihazdaki dolu hal yedeklenir, yedek doğrulanmadan uygulanmaz */
+      const id = 'k' + Date.now();
+      if (!lbkSave(id, previous, 'Bu cihazdaki daha dolu hali korundu')) {
+        bkSaveVerified(id, previous, 'Bu cihazdaki daha dolu hali korundu').then(ok => { if (ok && canonical(S) === canonical(previous)) acceptCloud(data, true); else if (!ok) status('Buluttaki halde kayıt eksik; güvenlik yedeği alınamadığı için uygulanmadı. Kayıtlar bu cihazda duruyor.'); });
+        return false;
+      }
+      if (db) bkSave(id, previous, 'Bu cihazdaki daha dolu hali korundu');
+    }
     S = JSON.parse(JSON.stringify(data));
     if (!cache()) {
       S = previous;
@@ -160,6 +234,7 @@ function acceptCloud(data) {
   }
   clearPending();
   conflict = false;
+  setBase(data);
   status('Tüm kayıtlar güncel · ' + hm());
   if (!ready) {
     ready = true;
@@ -194,16 +269,32 @@ function showConflict() {
 async function push() {
   if (conflict) return showConflict();
   if (!db || !ready) return;
-  if (lastCloud && CNT(S) < CNT(lastCloud) - 1) await bkSave('k' + Date.now(), lastCloud, 'Birden çok kayıt eksildi; önceki hali korundu');
+  if (inflight) { again = true; return; }
+  /* Birden çok kayıt eksiliyorsa önce eski hal yedeklenir; yedek yazılıp okunarak doğrulanmadan buluta gönderilmez */
+  if (lastCloud && CNT(S) < CNT(lastCloud) - 1 && !await bkSaveVerified('k' + Date.now(), lastCloud, 'Birden çok kayıt eksildi; önceki hali korundu')) {
+    status('Birden çok kayıt eksildi ama güvenlik yedeği alınamadı; buluta gönderilmedi. Kayıtlar bu cihazda duruyor.'); return;
+  }
   if (!ready || conflict || !pendingCloud) return;
   if (inflight) { again = true; return; }
   inflight = true;
   try {
     do {
       again = false;
+      const ref = db.doc('state/main');
+      /* Yazmadan hemen önce buluta bak: başka cihaz bu arada yazdıysa onun kayıtları ezilmez, birleştirilir */
+      if (syncBase && typeof ref.get === 'function') {
+        const cur = await ref.get(), r = cur && cur.exists ? JSON.parse(JSON.stringify(cur.data())) : null;
+        if (r && validState(r) && canonical(r) !== canonical(syncBase)) {
+          const m = merge3(syncBase, S, r);
+          if (m.clash.length || !validState(m.data)) { lastCloud = r; inflight = false; return showConflict(); }
+          const before = S; S = m.data; if (!cache()) { S = before; throw {code: 'yerel'}; }
+          setBase(r); lastCloud = r; ayriSet(); soft();
+          if (canonical(S) === canonical(r)) continue;
+        }
+      }
       const c = JSON.parse(JSON.stringify(S));
-      await db.doc('state/main').set(c);
-      lastCloud = c;
+      await ref.set(c);
+      lastCloud = c; setBase(c);
     } while (again);
     if (canonical(lastCloud) === canonical(S)) {
       clearPending();
@@ -259,7 +350,7 @@ const days = (a, b) => Math.round((pd(a) - pd(b)) / 864e5);
 function claimedIds() { const c = new Set(); S.invoices.forEach(i => { (i.links || []).forEach(l => l.harvestIds.forEach(x => c.add(x))); if (i.added) c.add(i.added); }); return c; }
 function linkInvoice(inv) {
   const claimed = claimedIds(), links = [], left = [];
-  const cand = S.harvests.filter(h => !claimed.has(h.id) && h.date && days(inv.date, h.date) >= 0 && days(inv.date, h.date) <= 7);
+  const cand = S.harvests.filter(h => !claimed.has(h.id) && !closedS(h.season) && h.date && days(inv.date, h.date) >= 0 && days(inv.date, h.date) <= 7);
   inv.lines.forEach((l, li) => {
     if (!isUrun(l)) return;
     const q = Number(l.qty), p = Number(l.price), pool = cand.filter(h => !claimed.has(h.id) && h.price === p);
@@ -278,7 +369,7 @@ const SH = () => S.shipments || (S.shipments = []);
 const shipsOf = inv => (inv.ship || []).map(id => SH().find(s => s.id === id)).filter(Boolean);
 function attachShips(inv, to, hd) {
   const near = d => !hd || !hd.length || hd.some(x => Math.abs(days(d, x)) <= 1);
-  const w = SH().filter(s => s.to === to && !s.no && s.date && !(s.skip || []).includes(inv.no) && days(inv.date, s.date) >= 1 && days(inv.date, s.date) <= 7 && near(s.date)).sort((a, b) => a.date.localeCompare(b.date));
+  const w = SH().filter(s => s.to === to && !s.no && !closedS(s.season) && s.date && !(s.skip || []).includes(inv.no) && days(inv.date, s.date) >= 1 && days(inv.date, s.date) <= 7 && near(s.date)).sort((a, b) => a.date.localeCompare(b.date));
   w.forEach(s => { s.no = inv.no; s.matched = stamp(); }); return w.map(s => s.id);
 }
 function matchAyriShips() {
@@ -326,8 +417,8 @@ function restoreMissing() {
   S.invoices.forEach(inv => { if (!inv.lines.every(isUrun)) return; /* faturanın neti, tek hasata bağlıysa o hasata yazılır */
     const ids = (inv.links || []).flatMap(L => L.harvestIds); if (ids.length !== 1) return;
     const h = S.harvests.find(x => x.id === ids[0]), kg = sum(inv.lines, l => Number(l.qty));
-    if (h && Math.abs(Number(h.kg) - kg) < 1e-6 && Math.abs(Number(h.net) - Number(inv.payable)) > .005 && !h.netFrom) { h.netOld = h.net; h.net = Number(inv.payable); if ('netTotal' in h) h.netTotal = h.net; h.netFrom = 'fatura'; h.updated = stamp(); f++; } });
-  S.harvests.forEach(h => { if (h.season === S.active || !h.season) { if (!(Number(h.donum) > 0) && DON() > 0) { h.donum = DON(); f++; } if (!h.area && AREA()) { h.area = AREA(); f++; } } });
+    if (h && !closedS(h.season) && Math.abs(Number(h.kg) - kg) < 1e-6 && Math.abs(Number(h.net) - Number(inv.payable)) > .005 && !h.netFrom) { h.netOld = h.net; h.net = Number(inv.payable); if ('netTotal' in h) h.netTotal = h.net; h.netFrom = 'fatura'; h.updated = stamp(); f++; } });
+  S.harvests.forEach(h => { if ((h.season === S.active || !h.season) && !closedS(h.season)) { if (!(Number(h.donum) > 0) && DON() > 0) { h.donum = DON(); f++; } if (!h.area && AREA()) { h.area = AREA(); f++; } } });
   if (n) { const saved = save(n + ' faturalı hasat yeniden eklendi'); soft(); if (saved) toast(n + ' hasat satırı faturadan yeniden eklendi'); }
   else if (f) { save('Kayıtlar faturaya göre güncellendi'); soft(); }
   return n;
@@ -560,13 +651,13 @@ async function gmailCheck(manual) {
         }
         if (!d.invoices) d.invoices = [];
         lastCloud = d;
-        if (pendingCloud && canonical(d) !== canonical(S)) return showConflict();
+        if (pendingCloud && canonical(d) !== canonical(S)) { if (mergeCloud(d)) return; return showConflict(); }
         acceptCloud(d);
       } else if (!ready && !conflict) { ready = true; markPending(); push(); importInbox(); gmailCheck(); }
     }
     main.onSnapshot(receive, e => { clearTimeout(tm); status('Bulut bağlantısı kesildi.'); });
     db.collection('inbox').onSnapshot(q => { inbox = q.docs.map(d => d.data()); importInbox(); }, () => {});
-    db.collection('ayri').onSnapshot(q => { ayriSet(q.docs.map(d => d.data()).filter(x => x && x.no)); tReady = true; if (ready) matchAyriShips(); soft(); }, () => {});
+    db.collection('ayri').onSnapshot(q => { ayriSet(q.docs.map(d => d.data()).filter(x => x && x.no)); tReady = true; ayriErr = false; if (ready) matchAyriShips(); soft(); }, () => { ayriErr = true; });
   } catch (e) { status('Kayıtlar bu cihazda'); }
 })();
 
@@ -712,7 +803,9 @@ function submitH() {
   const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - KES() / 100)) : 0;
   const gone = () => { ui.edit = null; render(); toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); };
   if (ui.edit && !S.harvests.some(x => x.id === ui.edit.id)) return gone();
-  if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id); const keep = x.kg === kg && x.price === price; Object.assign(x, {date, kg, price, net: keep ? x.net : net, area, kime, donum, kasa, updated: stamp()}); }
+  if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id), linked = !!(x.invoiceNo || invOf(x.id) || (x.lines || []).length);
+    /* Faturalı hasatın neti faturadan gelir: kilo ya da tarih düzeltilince sıfırlanmaz, fiyatsız (çok fiyatlı) kayıtta da korunur */
+    const keep = (x.kg === kg && x.price === price) || (linked && (price === x.price || price == null)) || (price == null && !x.price && Number(x.net) > 0); Object.assign(x, {date, kg, price, net: keep ? x.net : net, area, kime, donum, kasa, updated: stamp()}); }
   else S.harvests.push({id: uid(), season: S.active, date, kg, price, net, area, kime, donum, kasa, created: stamp(), updated: stamp()});
   done(ui.edit ? 'Hasat güncellendi' : 'Hasat kaydedildi');
 }
@@ -897,11 +990,19 @@ function chkCard(list, kind) {
   <p class="sub" style="color:var(--mut);margin:6px 0 0">${list.length} faturada ${KURAL}.${old ? ` Daha önce gördüğün ${old} fark listede "kesinti farkı" diye işaretli; faturaya dokununca açılır.` : ''}</p>
   ${bad.length ? `<ul class="list" style="margin-top:8px">${bad.map(x => `<li><button class="it" data-chk="${kind}:${esc(x.i.no)}">${dtile(x.i.date)}<div class="lm"><b style="color:var(--red)">${esc(x.i.no)}</b><span>${x.p.join('<br>')}</span></div></button><button class="sec" style="min-height:44px;font-size:14px" data-chkok="${esc(x.i.no)}">Tamam</button></li>`).join('')}</ul>` : ''}</section>`;
 }
-const fullBackup = () => JSON.stringify({...S, ayriFaturalar: ayriDb}, null, 1);
+const fullBackup = () => JSON.stringify({...S, ayriFaturalar: ayriDb, ...(ayriErr && !tReady ? {ayriEksik: true} : {})}, null, 1);
 function exportBackup() { ST().lastExport = today(); save('Telefona yedek alındı'); render(); const x = new Date(); deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json'); }
 /* ---------- Google Drive: her gün bir kopya "Sera Hasat Takip Yedekleri" klasörüne ---------- */
 const GD = 'Google Drive', GD_DIR = 'Sera Hasat Takip Yedekleri', FOLDER = 'application/vnd.google-apps.folder';
-let gdBusy = false;
+let gdBusy = false, ayriErr = false;
+/* Drive'a gidecek yedek: bütün kayıtlar yüklenmeden hazırlanmaz, gönderilmeden önce içeriği kontrol edilir */
+const driveReady = () => !db || (ready && (tReady || ayriErr));
+function verifiedBackup() {
+  const js = fullBackup(); let o; try { o = JSON.parse(js); } catch (e) { return null; }
+  const a = Array.isArray(o.ayriFaturalar) ? o.ayriFaturalar : [];
+  if (!validState(o) || CNT(o) !== CNT(S) || a.length !== ayriDb.length || (o.harvests || []).length !== S.harvests.length) return null;
+  return js;
+}
 const gdPay = r => { let p = r && r.payload; if (typeof p === 'string') { try { p = JSON.parse(p); } catch (e) { p = null; } } return p || {}; };
 function gdMsg(e) {
   const c = e && e.code;
@@ -921,12 +1022,14 @@ async function gdFolder(mcp, fresh) {
 }
 async function driveBackup(manual) {
   if (DEMO || gdBusy || !CNT(S)) return;
-  if (!manual && ((db && !ready) || ST().ornek || ST().lastDrive === today())) return;
+  if (!driveReady()) { if (manual) toast('Kayıtlar hâlâ yükleniyor; birkaç saniye sonra tekrar dene'); else setTimeout(() => driveBackup(false), 15000); return; }
+  if (!manual && (ST().ornek || ST().lastDrive === today())) return;
+  const js = verifiedBackup(); if (!js) { if (manual) toast('Yedek doğrulanamadı; Drive\'a gönderilmedi. Biraz sonra tekrar dene'); return; }
   let mcp = null; if (hasClaude) try { mcp = await window.claude.use('mcp'); } catch (e) {}
   if (!mcp) { if (KOPRU()) return kopruDrive(manual); if (manual) toast('Drive yedeği için Gmail köprüsünü kur: Menü → Ayarlar → E-fatura'); return; }
   gdBusy = true; if (manual) toast('Drive\'a yedekleniyor…');
   const x = new Date(), name = `SeraHasatTakip-uygulama-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}-${pad(x.getHours())}${pad(x.getMinutes())}.json`;
-  const up = async fresh => gdPay(await mcp.callTool(GD, 'create_file', {title: name, parentId: await gdFolder(mcp, fresh), textContent: fullBackup(), contentMimeType: 'application/json', disableConversionToGoogleType: true}, {cache: false}));
+  const up = async fresh => gdPay(await mcp.callTool(GD, 'create_file', {title: name, parentId: await gdFolder(mcp, fresh), textContent: js, contentMimeType: 'application/json', disableConversionToGoogleType: true}, {cache: false}));
   try {
     let f; try { f = await up(false); } catch (e) { if (!ST().driveFolder || /approval|consent|not_in_manifest|policy|reauth|not_connected|selection/.test(e && e.code || '')) throw e; f = await up(true); }
     if (!f || !f.id) throw {code: 'dosya oluşmadı'};
@@ -945,9 +1048,10 @@ async function driveBackup(manual) {
 /* Claude olmadan: yedeği kişinin kendi Google hesabındaki köprüye gönderir, köprü Drive'a yazar */
 async function kopruDrive(manual) {
   if (!manual && navigator.onLine === false) return;
+  const js = verifiedBackup(); if (!js) { if (manual) toast('Yedek doğrulanamadı; Drive\'a gönderilmedi. Biraz sonra tekrar dene'); return; }
   gdBusy = true; if (manual) toast('Drive\'a yedekleniyor…');
   const x = new Date(), ad = `SeraHasatTakip-uygulama-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}-${pad(x.getHours())}${pad(x.getMinutes())}.json`;
-  const lx = ST().lastDriveXl, body = {anahtar: ST().kopruAnahtar || '', islem: 'yedek', ad, json: fullBackup()};
+  const lx = ST().lastDriveXl, body = {anahtar: ST().kopruAnahtar || '', islem: 'yedek', ad, json: js};
   if (manual || !lx || -dayDiff(lx) >= 7) {
     try { const b = new Uint8Array(await buildXlsx().arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
       body.xlsx = btoa(bin); body.xlsxAd = ad.replace('-uygulama-', '-tablo-').replace(/\.json$/, '.xlsx'); } catch (e) {}

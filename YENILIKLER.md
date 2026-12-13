@@ -1,5 +1,13 @@
 # Yenilikler
 
+## Aralık 2026 · İki telefon, kapalı sezonlar ve yedekler daha güvenli
+
+- Kapattığın sezonun hasatlarına artık yeni gelen faturalar dokunmuyor; eski sezonun fiyatı ve geliri değişmiyor.
+- Faturadan gelen (birden çok fiyatlı) bir hasadın kilosunu ya da tarihini düzeltince net tutarı sıfırlanmıyor; faturadaki tutar ve fatura bağlantısı korunuyor.
+- İki telefonda aynı anda kayıt girersen ikisinin kaydı da kalıyor; biri diğerinin üstüne yazmıyor. Aynı kaydı iki telefonda farklı değiştirdiysen uygulama birleştirmiyor, eşitlemeyi durdurup hangisini istediğini soruyor.
+- Google Drive yedeği, bütün kayıtlar (ikinci alıcının faturaları dahil) yüklenmeden alınmıyor; göndermeden önce yedeğin eksiksiz olduğu kontrol ediliyor.
+- Birden çok kayıt aynı anda eksilirse önce eski hal yedekleniyor; yedek alınıp doğrulanamazsa bulut güncellenmiyor, kayıtlar telefonda bekliyor.
+
 ## Aralık 2026 · Faturalar ve kayıtlar için düzeltmeler
 
 - Bozuk ya da tarihsiz bir e-fatura gelirse artık atlanır; arkasından gelen faturaların tabloya girmesini durdurmaz.

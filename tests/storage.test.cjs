@@ -17,11 +17,11 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   .replace(/^render\(\);\s*$/m, `
     render = () => {};
-    window.api = { save, done, restoreState, get state(){return S}, get ready(){return ready} };
+    window.api = { save, done, restoreState, merge3, driveBackup, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict} };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
-                      fail = '', cloud = false } = {}) {
+                      fail = '', cloud = false, withGet = false } = {}) {
   const nodes = {}, notices = [], writes = [], downloads = [];
   const node = () => ({ classList: { add: noop, remove: noop, toggle: noop }, style: {},
     append: noop, remove: noop, setAttribute: noop, addEventListener: noop, querySelector: node });
@@ -30,13 +30,15 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     querySelectorAll: () => [], createElement: node, addEventListener: noop,
     body: { append: t => notices.push(t.innerHTML) }
   };
-  let listen;
+  let listen, ayriListen, dbFail = fail; const docs = new Map(), calls = [];
   const db = {
     doc: p => ({
       onSnapshot: fn => { if (p === 'state/main') listen = fn; },
-      set: async data => writes.push({ p, data })
+      set: async data => { if (dbFail === 'db:' + p.split('/')[0]) throw new Error('yazılamadı'); writes.push({ p, data }); docs.set(p, JSON.parse(JSON.stringify(data))); },
+      ...(withGet ? { get: async () => ({ exists: docs.has(p), data: () => JSON.parse(JSON.stringify(docs.get(p))) }) } : {})
     }),
-    collection: () => ({ onSnapshot: noop })
+    collection: n => ({ onSnapshot: fn => { if (n === 'ayri') ayriListen = fn; } }),
+    callTool: async (srv, tool, args) => { calls.push({ tool, args }); return { payload: { id: 'x', files: [{ id: 'f' }] } }; }
   };
   const window = { SEED: state('seed'), addEventListener: noop };
   if (cloud) window.claude = { use: async () => db };
@@ -54,7 +56,7 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     { filename: 'app.js' });
   await tick();
   return {
-    api: window.api, store, nodes, notices, writes, downloads,
+    api: window.api, store, nodes, notices, writes, downloads, docs, calls, failDb: x => { dbFail = x; }, ayri: list => ayriListen({ docs: list.map(x => ({ data: () => x })) }),
     status: () => nodes['#sync'].textContent,
     saved: () => JSON.parse(store.get(key)).harvests[0].id,
     async snapshot(data, metadata = {}) {
@@ -183,4 +185,101 @@ test('Yerel ve uzak kayıt eşitse bağlantı açılır, sonraki değişiklik g�
   b.api.save();
   await tick();
   assert.equal(b.writes.filter(w => w.p === 'state/main').at(-1).data.harvests[0].id, 'later');
+});
+
+/* ---------- Kayıt bazlı eşitleme ---------- */
+const two = (...ids) => ({ ...state(ids[0]), harvests: ids.map(id => ({ id, season: 's1', date: '2026-01-01', kg: 1 })) });
+async function synced(opts = {}) {
+  const b = await boot({ cloud: true, withGet: true, raw: JSON.stringify(two('h1')), ...opts });
+  await b.snapshot(two('h1'));
+  assert.equal(b.api.ready, true);
+  return b;
+}
+const ids = x => x.harvests.map(h => h.id).sort().join(',');
+
+test('İki cihazın farklı kayıtları birleşir, hiçbiri kaybolmaz', async () => {
+  const b = await synced();
+  b.failDb('db:state');                               // internet yok: gönderilemedi, bekliyor
+  b.api.state.harvests.push({ id: 'h2', season: 's1', date: '2026-01-02', kg: 2 });
+  b.api.save('Yerel'); await tick(); await tick();
+  b.failDb('');
+  b.docs.set('state/main', two('h1', 'h3'));
+  await b.snapshot(two('h1', 'h3'));
+  await tick(); await tick(); await tick();
+  assert.equal(ids(b.api.state), 'h1,h2,h3');
+  assert.equal(b.api.conflict, false);
+  assert.equal(ids(b.writes.filter(w => w.p === 'state/main').at(-1).data), 'h1,h2,h3');
+});
+
+test('Aynı kayıt iki cihazda farklı değiştiyse birleştirilmez, eşitleme durur', async () => {
+  const b = await synced();
+  b.failDb('db:state');
+  b.api.state.harvests[0].kg = 5;
+  const n = b.writes.length;
+  b.api.save(); await tick(); await tick();
+  b.failDb('');
+  const other = two('h1'); other.harvests[0].kg = 7; b.docs.set('state/main', other);
+  await b.snapshot(other);
+  assert.equal(b.api.conflict, true);
+  assert.equal(b.api.state.harvests[0].kg, 5);
+  assert.ok(!b.writes.slice(n).some(w => w.p === 'state/main'));
+});
+
+test('Yazmadan önce buluta bakılır, arada gelen başka cihaz kaydı ezilmez', async () => {
+  const b = await synced();
+  b.docs.set('state/main', two('h1', 'h3'));        // diğer cihaz yazdı, bildirim henüz gelmedi
+  b.api.state.harvests.push({ id: 'h2', season: 's1', date: '2026-01-02', kg: 2 });
+  b.api.save();
+  await tick(); await tick(); await tick();
+  assert.equal(ids(b.docs.get('state/main')), 'h1,h2,h3');
+  assert.equal(ids(b.api.state), 'h1,h2,h3');
+});
+
+test('Bir cihazda silinen, diğerinde dokunulmayan kayıt silinmiş kalır', async () => {
+  const b = await synced({ raw: JSON.stringify(two('h1', 'h2')) });
+  await b.snapshot(two('h1', 'h2'));
+  b.failDb('db:state');
+  b.api.state.harvests = b.api.state.harvests.filter(h => h.id !== 'h2');
+  b.api.save(); await tick(); await tick();
+  b.failDb('');
+  b.docs.set('state/main', two('h1', 'h2', 'h4'));
+  await b.snapshot(two('h1', 'h2', 'h4'));
+  await tick(); await tick(); await tick();
+  assert.equal(ids(b.api.state), 'h1,h4');
+});
+
+test('Toplu silmede güvenlik yedeği alınamazsa bulut güncellenmez', async () => {
+  const b = await synced({ raw: JSON.stringify(two('h1', 'h2', 'h3')), fail: 'db:backups' });
+  await b.snapshot(two('h1', 'h2', 'h3'));
+  const n = b.writes.length;
+  b.api.state.harvests = [b.api.state.harvests[0]];
+  b.api.save();
+  await tick(); await tick();
+  assert.ok(!b.writes.slice(n).some(w => w.p === 'state/main'));
+  assert.match(b.status(), /yedeği alınamadı/i);
+  assert.equal(b.api.state.harvests.length, 1);
+});
+
+test('Toplu silmede yedek doğrulanınca bulut güncellenir', async () => {
+  const b = await synced({ raw: JSON.stringify(two('h1', 'h2', 'h3')) });
+  await b.snapshot(two('h1', 'h2', 'h3'));
+  b.api.state.harvests = [b.api.state.harvests[0]];
+  b.api.save();
+  await tick(); await tick(); await tick();
+  const bk = b.writes.find(w => w.p.startsWith('backups/k'));
+  assert.equal(bk.data.state.harvests.length, 3);
+  assert.equal(b.writes.filter(w => w.p === 'state/main').at(-1).data.harvests.length, 1);
+});
+
+test('Drive yedeği ayrı alıcı faturaları yüklenmeden gönderilmez', async () => {
+  const b = await synced();
+  await b.api.driveBackup(true);
+  assert.equal(b.calls.filter(c => c.tool === 'create_file').length, 0);
+  assert.match(b.notices.join(' '), /yükleniyor/i);
+  b.ayri([{ no: 'T1', lines: [], deductions: [] }]);
+  await b.api.driveBackup(true);
+  await tick(); await tick();
+  const f = b.calls.find(c => c.tool === 'create_file' && c.args.textContent);
+  assert.ok(f);
+  assert.equal(JSON.parse(f.args.textContent).ayriFaturalar.length, 1);
 });
