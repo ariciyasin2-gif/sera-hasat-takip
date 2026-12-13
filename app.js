@@ -20,9 +20,48 @@ const stamp = () => new Date().toISOString();
 const sum = (a, f) => a.reduce((t, x) => t + (Number(f(x)) || 0), 0);
 const r2 = n => Math.round(n * 100) / 100;
 
-let S;
-try { const raw = localStorage.getItem(KEY); S = raw ? JSON.parse(raw) : null; } catch (e) { S = null; }
-if (!S || !S.seasons) { S = JSON.parse(JSON.stringify(window.SEED)); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+const LBK = DEMO ? 'seraTakip.demoYedek' : 'seraTakip.yedekler';
+function validState(data) {
+  const row = x => x && typeof x === 'object' && !Array.isArray(x);
+  const rows = a => Array.isArray(a) && a.every(row);
+  return !!(row(data) && rows(data.seasons) && data.seasons.length &&
+    data.seasons.every(s => s.id) && data.seasons.some(s => s.id === data.active) &&
+    ['harvests', 'expenses', 'payments'].every(k => rows(data[k])) &&
+    ['invoices', 'shipments', 'tpay', 'ayriKayit', 'trash'].every(k => data[k] == null || rows(data[k])) &&
+    (data.settings == null || row(data.settings)));
+}
+function recoveryScreen(raw) {
+  $('#sync').textContent = 'Yerel kayıt okunamadı';
+  $('#more').hidden = true;
+  $('#nav').style.display = 'none';
+  const view = $('#view');
+  view.innerHTML = '<section class="card"><h2>Veri kurtarma</h2><p role="alert">Kayıtların üzerine yazılmadı. Tarayıcı verilerini silmeyin. Depolama iznini ve boş alanı kontrol edin.</p><button class="pri" id="retry">Yeniden dene</button></section>';
+  $('#retry').onclick = () => location.reload();
+  function download(label, name, value) {
+    const a = document.createElement('a');
+    a.textContent = label; a.download = name; a.className = 'sec';
+    a.href = URL.createObjectURL(new Blob([value], {type: 'application/json'}));
+    view.append(a);
+  }
+  if (typeof raw === 'string') download('Ham kaydı indir', 'sera-ham-kayit.json', raw);
+  try {
+    for (const x of JSON.parse(localStorage.getItem(LBK) || '[]')) {
+      if (x && validState(x.state)) download('Yedeği indir · ' + x.at, 'sera-yedek-' + x.day + '.json', JSON.stringify(x.state));
+    }
+  } catch (e) { /* Ana kayıt, yedek listesi okunamasa da indirilebilir. */ }
+}
+let S, raw;
+try {
+  raw = localStorage.getItem(KEY);
+  const candidate = raw === null ? JSON.parse(JSON.stringify(window.SEED)) : JSON.parse(raw);
+  if (validState(candidate)) {
+    if (raw === null) localStorage.setItem(KEY, JSON.stringify(candidate));
+    S = candidate;
+  }
+} catch (e) { /* Okunamayan verinin üzerine başlangıç verisi yazma. */ }
+if (!S) {
+  recoveryScreen(raw);
+} else {
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
 const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque'};
@@ -45,11 +84,8 @@ let db = null, cloud = 'yok', inflight = false, again = false, lastMsg = 'Kayded
 const hm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 function status(t) { $('#sync').textContent = t; }
 function cache() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) {}
-  /* Yer kalmadıysa önce telefondaki yedek kopyalar silinir; asıl kayıtlar her zaman önceliklidir */
-  try { localStorage.removeItem(LBK); localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; }
+  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; }
 }
-const LBK = DEMO ? 'seraTakip.demoYedek' : 'seraTakip.yedekler';
 const lbkList = () => { try { return JSON.parse(localStorage.getItem(LBK)) || []; } catch (e) { return []; } };
 function lbkSave(path, data, why) {
   const l = lbkList().filter(x => x.id !== path); l.unshift({id: path, at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))});
@@ -61,8 +97,11 @@ const CNT = x => x ? (x.harvests || []).length + (x.expenses || []).length + (x.
 const cnts = x => ({hasat: (x.harvests || []).length, masraf: (x.expenses || []).length, tahsilat: (x.payments || []).length, fatura: (x.invoices || []).length});
 let lastCloud = null;
 async function bkSave(path, data, why) {
-  if (!data || !CNT(data)) return false;
-  if (!db) return lbkSave(path === 'onceki' ? 'onceki-' + Date.now() : path, data, why);
+  if (!data || (path !== 'onceki' && !path.startsWith('cakisma-') && !CNT(data))) return false;
+  if (!db) {
+    try { return lbkSave(path === 'onceki' ? 'onceki-' + Date.now() : path, data, why); }
+    catch (e) { return false; }
+  }
   try { await db.doc('backups/' + path).set({at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))}); return true; } catch (e) { return false; }
 }
 async function autoBackup() {
@@ -76,20 +115,130 @@ async function autoBackup() {
     if (!m.exists) await bkSave(mon, S, 'Aylık kalıcı yedek');
   } catch (e) {}
 }
+// Yerel değişiklik, sunucu onayına kadar sayfa yeniden açılsa bile korunur.
+const pendingKey = KEY + '.pending';
+let pendingCloud = false, conflict = false;
+try { pendingCloud = !!localStorage.getItem(pendingKey); } catch (e) { pendingCloud = true; }
+function markPending() {
+  if (DEMO || (!hasClaude && !pendingCloud)) return;
+  pendingCloud = true;
+  try { localStorage.setItem(pendingKey, '1'); } catch (e) {}
+}
+function clearPending() {
+  pendingCloud = false;
+  try { localStorage.removeItem(pendingKey); } catch (e) {}
+}
+function canonical(data) {
+  return JSON.stringify(data, (_, x) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x);
+}
+function acceptCloud(data) {
+  const previous = S;
+  const changed = canonical(data) !== canonical(previous);
+  if (changed) {
+    // Önceki sürümün henüz eşitleme işareti olmayan kayıtlarını da koru.
+    if (!ready && !conflict && raw !== null) {
+      try {
+        localStorage.setItem(KEY + '.beforeSync', JSON.stringify({
+          at: stamp(), why: 'İlk eşitleme öncesi cihaz kaydı', counts: cnts(previous), state: previous
+        }));
+      } catch (e) {
+        status('Eşitleme öncesi yedek alınamadı. Cihaz kayıtları korunuyor.');
+        return false;
+      }
+    }
+    if (ready && CNT(data) < CNT(previous) - 1) bkSave('k' + Date.now(), previous, 'Bu cihazdaki daha dolu hali korundu');
+    S = JSON.parse(JSON.stringify(data));
+    if (!cache()) {
+      S = previous;
+      ready = false;
+      status('Bulut kopyası cihaza yazılamadı. Eşitleme durdu.');
+      return false;
+    }
+    ayriSet();
+    soft();
+  }
+  clearPending();
+  conflict = false;
+  status('Tüm kayıtlar güncel · ' + hm());
+  if (!ready) {
+    ready = true;
+    importInbox(); gmailCheck();
+    setTimeout(autoBackup, 3000);
+    setTimeout(() => driveBackup(false), 6000);
+  }
+  return true;
+}
+function showConflict() {
+  conflict = true;
+  ready = false;
+  status('Yerel kayıtlarla bulut arasında çakışma var. Eşitleme durdu.');
+  const sync = $('#sync');
+  const button = document.createElement('button');
+  button.className = 'sec';
+  button.textContent = 'Kopyaları incele';
+  button.onclick = () => dialog('<h3>Kayıtlar farklı</h3><p>Bu cihazdaki değişiklikler buluta gönderilmedi. İki kopyayı indirip karşılaştırabilirsiniz. Bulut kopyasını açarsanız önce cihazdaki kayıtlar yedeklenir.</p><div class="btns"><button id="localCopy">Cihazı indir</button><button id="cloudCopy">Bulutu indir</button></div><button id="useCloud">Bulut kopyasını aç</button><button data-close>Yerelde kal</button>', d => {
+    const remote = lastCloud, local = canonical(S);
+    d.querySelector('#localCopy').onclick = () => deliver('cihaz.json', JSON.stringify(S), 'application/json');
+    d.querySelector('#cloudCopy').onclick = () => deliver('bulut.json', JSON.stringify(remote), 'application/json');
+    d.querySelector('#useCloud').onclick = () => confirmDlg('Bulut kopyası açılsın mı?', 'Bu cihazdaki kayıtlar yedeklenip buluttaki kayıtlarla değiştirilecek.', 'Yedekle ve aç', async () => {
+      if (!conflict || remote !== lastCloud || local !== canonical(S)) return toast('Kayıtlar değişti. Kopyaları yeniden inceleyin.');
+      const saved = await bkSave('cakisma-' + Date.now(), S, 'Bulut kopyasına geçmeden önce');
+      if (!saved || !conflict || remote !== lastCloud || local !== canonical(S)) return toast('İşlem durduruldu. Kayıtlar korunuyor.');
+      if (!acceptCloud(remote)) return;
+      d.remove();
+    });
+  });
+  sync.append(button);
+}
 async function push() {
+  if (conflict) return showConflict();
   if (!db || !ready) return;
   if (lastCloud && CNT(S) < CNT(lastCloud) - 1) await bkSave('k' + Date.now(), lastCloud, 'Birden çok kayıt eksildi; önceki hali korundu');
+  if (!ready || conflict || !pendingCloud) return;
   if (inflight) { again = true; return; }
   inflight = true;
-  try { do { again = false; const c = JSON.parse(JSON.stringify(S)); await db.doc('state/main').set(c); lastCloud = c; } while (again); cloud = 'tamam'; status(lastMsg + ' · ' + hm() + ' · tüm cihazlarda'); }
-  catch (e) { cloud = 'hata'; status('Buluta kaydedilemedi (' + (e && e.code || 'hata') + '); kayıt bu cihazda duruyor'); }
+  try {
+    do {
+      again = false;
+      const c = JSON.parse(JSON.stringify(S));
+      await db.doc('state/main').set(c);
+      lastCloud = c;
+    } while (again);
+    if (canonical(lastCloud) === canonical(S)) {
+      clearPending();
+      cloud = 'tamam';
+      status(lastMsg + ' · ' + hm() + ' · tüm cihazlarda');
+    }
+  }
+  catch (e) { cloud = 'hata'; status('Buluta kaydedilemedi. Eşitleme bekliyor.'); }
   inflight = false;
 }
 function save(msg) {
+  markPending();
+  if (!cache()) {
+    const warning = 'Kaydedilemedi. Depolama iznini ve boş alanı kontrol edin. Sayfayı kapatmadan yedek indirin.';
+    status(warning); toast(warning); return false;
+  }
   lastMsg = msg || 'Kaydedildi';
-  const ok = cache();
-  status(!ok ? 'Kaydedilemedi: tarayıcı depolaması kapalı' : lastMsg + ' · ' + hm() + (db && ready ? ' · buluta gönderiliyor' : ' · bu cihazda'));
+  status(lastMsg + ' · ' + hm() + (db && ready ? ' · buluta gönderiliyor' : ' · bu cihazda'));
   push();
+  return true;
+}
+async function restoreState(data, why, msg) {
+  if (!validState(data)) { toast('Yedek geçersiz. Kayıtlar değiştirilmedi.'); return false; }
+  const before = S, snapshot = JSON.stringify(before);
+  if (!await bkSave('onceki', before, why)) {
+    toast('Güvenlik yedeği alınamadı. Kayıtlar değiştirilmedi.'); return false;
+  }
+  if (before !== S || snapshot !== JSON.stringify(S)) {
+    toast('Kayıtlar değişti. Geri yüklemeyi yeniden deneyin.'); return false;
+  }
+  S = JSON.parse(JSON.stringify(data));
+  if (!S.invoices) S.invoices = [];
+  if (!save(msg)) { S = before; return false; }
+  ui.edit = null;
+  return true;
 }
 const editing = () => { const a = document.activeElement; return a && /INPUT|SELECT|TEXTAREA/.test(a.tagName) && a.closest('form'); };
 /* Arka planda gelen güncellemeler (Gmail, bulut, yedek) sayfayı yenilerken formda yazılanları silmesin */
@@ -179,7 +328,7 @@ function restoreMissing() {
     const h = S.harvests.find(x => x.id === ids[0]), kg = sum(inv.lines, l => Number(l.qty));
     if (h && Math.abs(Number(h.kg) - kg) < 1e-6 && Math.abs(Number(h.net) - Number(inv.payable)) > .005 && !h.netFrom) { h.netOld = h.net; h.net = Number(inv.payable); if ('netTotal' in h) h.netTotal = h.net; h.netFrom = 'fatura'; h.updated = stamp(); f++; } });
   S.harvests.forEach(h => { if (h.season === S.active || !h.season) { if (!(Number(h.donum) > 0) && DON() > 0) { h.donum = DON(); f++; } if (!h.area && AREA()) { h.area = AREA(); f++; } } });
-  if (n) { save(n + ' faturalı hasat yeniden eklendi'); soft(); toast(n + ' hasat satırı faturadan yeniden eklendi'); }
+  if (n) { const saved = save(n + ' faturalı hasat yeniden eklendi'); soft(); if (saved) toast(n + ' hasat satırı faturadan yeniden eklendi'); }
   else if (f) { save('Kayıtlar faturaya göre güncellendi'); soft(); }
   return n;
 }
@@ -192,7 +341,7 @@ function importInbox() {
   if (!ready) return;
   const fresh = inbox.filter(x => x && x.no && !S.invoices.some(i => i.no === x.no)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
   let n = 0; fresh.forEach(x => { try { if (importInvoice(x)) n++; } catch (e) {} });
-  if (n) { save(n + ' yeni fatura tabloya eklendi'); soft(); toast(n + ' yeni fatura eklendi'); }
+  if (n) { const saved = save(n + ' yeni fatura tabloya eklendi'); soft(); if (saved) toast(n + ' yeni fatura eklendi'); }
 }
 const isUrun = l => { const u = norm(URUN()); return !u || norm(l && l.item).includes(u); };
 /* Eski sürümlerde faturaya sezon yazılmıyordu: bağlı olduğu hasatın sezonu kullanılır */
@@ -330,7 +479,7 @@ async function kopruCheck(manual) {
       if (col === 'ana') { try { if (importInvoice(raw)) added++; } catch (e) {} }
       else { (S.ayriKayit || (S.ayriKayit = [])).push(raw); ayriSet(); tAdded++; }
     }
-    if (added || tAdded) { save((added + tAdded) + ' fatura Gmail\'den alındı'); toast((added + tAdded) + ' yeni fatura eklendi'); }
+    if (added || tAdded) { if (!save((added + tAdded) + ' fatura Gmail\'den alındı')) { gm.busy = false; gm.state = 'Faturalar kaydedilemedi'; soft(); return; } toast((added + tAdded) + ' yeni fatura eklendi'); }
     if (added) restoreMissing(); if (tAdded) matchAyriShips();
     mem.last = Date.now(); gmSave(mem); gm.at = mem.last;
     gm.state = (tAdded ? tAdded + ' ' + AYRI() + ' faturası ayrı sayfaya alındı · ' : '') + (added ? added + ' yeni fatura Gmail\'den alındı' : 'Gmail kontrol edildi · yeni fatura yok');
@@ -389,18 +538,33 @@ async function gmailCheck(manual) {
     db = await c.use('db');
     if (!db) { status('Kayıtlar bu cihazda · bulut kapalı'); return; }
     const tm = setTimeout(() => status('Buluta ulaşılamıyor; kayıtlar bu cihazda'), 10000);
-    db.doc('state/main').onSnapshot(snap => {
+    const main = db.doc('state/main');
+    let requested = false, seenServer = false;
+    function receive(snap) {
+      if (snap.metadata.hasPendingWrites || inflight) return;
+      if (snap.metadata.fromCache) {
+        if (!requested && !seenServer && typeof main.get === 'function') {
+          requested = true;
+          main.get().then(s => { if (!seenServer) receive(s); }).catch(() => {});
+        }
+        return;
+      }
+      seenServer = true;
       clearTimeout(tm);
       if (snap.exists) {
-        if (snap.metadata.hasPendingWrites) return;
         const d = JSON.parse(JSON.stringify(snap.data()));
-        if (d && d.seasons) lastCloud = d;
-        if (d && d.seasons && JSON.stringify(d) !== JSON.stringify(S)) { if (ready && CNT(d) < CNT(S) - 1) bkSave('k' + Date.now(), S, 'Bu cihazdaki daha dolu hali korundu'); S = d; if (!S.invoices) S.invoices = []; ayriSet(); cache(); soft(); }
-        if (!snap.metadata.fromCache) status('Tüm kayıtlar güncel · ' + hm());
-        /* Telefonun eski kopyasıyla (önbellek) başlanmaz: buluttan güncel hal gelmeden hiçbir şey buluta yazılmaz, fatura eklenmez */
-        if (!ready && !snap.metadata.fromCache) { ready = true; importInbox(); gmailCheck(); setTimeout(autoBackup, 3000); setTimeout(() => driveBackup(false), 6000); }
-      } else if (!snap.metadata.fromCache && !ready) { ready = true; push(); importInbox(); gmailCheck(); }
-    }, e => { clearTimeout(tm); status('Bulut bağlantısı kesildi (' + (e && e.code) + '); kayıtlar bu cihazda'); });
+        if (!validState(d)) {
+          ready = conflict = false;
+          status('Bulut verisi okunamadı. Eşitleme durdu.');
+          return;
+        }
+        if (!d.invoices) d.invoices = [];
+        lastCloud = d;
+        if (pendingCloud && canonical(d) !== canonical(S)) return showConflict();
+        acceptCloud(d);
+      } else if (!ready && !conflict) { ready = true; markPending(); push(); importInbox(); gmailCheck(); }
+    }
+    main.onSnapshot(receive, e => { clearTimeout(tm); status('Bulut bağlantısı kesildi.'); });
     db.collection('inbox').onSnapshot(q => { inbox = q.docs.map(d => d.data()); importInbox(); }, () => {});
     db.collection('ayri').onSnapshot(q => { ayriSet(q.docs.map(d => d.data()).filter(x => x && x.no)); tReady = true; if (ready) matchAyriShips(); soft(); }, () => {});
   } catch (e) { status('Kayıtlar bu cihazda'); }
@@ -412,7 +576,7 @@ setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
 if (!hasClaude) { setTimeout(() => gmailCheck(false), 1500); setTimeout(autoBackup, 3000); setTimeout(() => driveBackup(false), 6000); setTimeout(() => { ayriSet(); matchAyriShips(); }, 500); }
 /* Uygulama aynı telefonda iki sekmede açıksa biri diğerinin kaydını ezmesin */
-addEventListener('storage', e => { if (e.key === KEY && e.newValue && !db) { try { const d = JSON.parse(e.newValue); if (d && d.seasons) { S = d; if (!S.invoices) S.invoices = []; soft(); } } catch (x) {} } });
+addEventListener('storage', e => { if (e.key === KEY && e.newValue && !db) { try { const d = JSON.parse(e.newValue); if (validState(d)) { S = d; if (!S.invoices) S.invoices = []; soft(); } } catch (x) {} } });
 
 function AREA() { return String(ST().area || '').trim(); }
 function DON() { return Number(ST().donum) || 0; }
@@ -519,8 +683,8 @@ function unShip(id) {
     back.hs.forEach(o => { const h = S.harvests.find(x => x.id === o.id); if (!h) return;
       if (h.kasaFrom === 'ship') { const k = shipsOf(inv).reduce((t, x) => t + Number(x.kasa), 0); h.kasa = k || null; if (!k) delete h.kasaFrom; }
       if (h.dateFrom === 'ship' && !(inv.ship || []).length) { h.date = inv.date; delete h.dateFrom; } h.updated = stamp(); }); }
-  save('Giden kasa faturadan ayrıldı'); render();
-  toast(num(s.kasa, 0) + ' kasa faturadan ayrıldı · kendi faturası bekleniyor', () => {
+  const saved = save('Giden kasa faturadan ayrıldı'); render();
+  if (saved) toast(num(s.kasa, 0) + ' kasa faturadan ayrıldı · kendi faturası bekleniyor', () => {
     const i = SH().findIndex(x => x.id === id); if (i >= 0) SH()[i] = back.s;
     if (back.inv) { const j = S.invoices.findIndex(x => x.no === back.inv.no); if (j >= 0) S.invoices[j] = back.inv; }
     back.hs.forEach(o => { const j = S.harvests.findIndex(x => x.id === o.id); if (j >= 0) S.harvests[j] = o; });
@@ -532,7 +696,7 @@ function submitS() {
   if (!(k > 0)) return toast('Kasa sayısını girin');
   const to = $('#s-to').value; SH().push({id: uid(), season: S.active, date, kasa: Math.round(k), to, skip: to === 'ayri' ? ayri.filter(i => i.date >= date).map(i => i.no) : [], note: $('#s-note').value.trim() || null, no: null, created: stamp()});
   if ($('#s-to').value === 'ayri') matchAyriShips();
-  save('Giden kasa kaydedildi'); render(); toast(num(k, 0) + ' kasa kaydedildi · fatura bekleniyor');
+  const saved = save('Giden kasa kaydedildi'); render(); if (saved) toast(num(k, 0) + ' kasa kaydedildi · fatura bekleniyor');
 }
 function calcH() {
   const kg = parse($('#h-kg').value), pr = parse($('#h-price').value), k = KES(), el = $('#h-net');
@@ -773,8 +937,8 @@ async function driveBackup(manual) {
         const xf = gdPay(await mcp.callTool(GD, 'create_file', {title: name.replace('-uygulama-', '-tablo-').replace(/\.json$/, '.xlsx'), parentId: ST().driveFolder, base64Content: btoa(bin), contentMimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', disableConversionToGoogleType: true}, {cache: false}));
         if (xf && xf.id) { ST().lastDriveXl = today(); xl = true; } } catch (e) {}
     }
-    save('Google Drive\'a yedeklendi'); soft();
-    toast('Google Drive\'a yedeklendi' + (xl ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
+    const saved = save('Google Drive\'a yedeklendi'); soft();
+    if (saved) toast('Google Drive\'a yedeklendi' + (xl ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
   } catch (e) { ST().driveFails = (ST().driveFails || 0) + 1; if (manual) toast(gdMsg(e)); else status(gdMsg(e)); }
   gdBusy = false;
 }
@@ -796,8 +960,8 @@ async function kopruDrive(manual) {
     if (j && j.hata === 'anahtar') throw 'anahtar';
     if (!j || !j.tamam) throw 'eski';
     ST().lastDrive = today(); ST().driveFails = 0; if (body.xlsx) ST().lastDriveXl = today();
-    save('Google Drive\'a yedeklendi'); soft();
-    if (manual) toast('Google Drive\'a yedeklendi' + (body.xlsx ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
+    const saved = save('Google Drive\'a yedeklendi'); soft();
+    if (saved && manual) toast('Google Drive\'a yedeklendi' + (body.xlsx ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
   } catch (e) {
     ST().driveFails = (ST().driveFails || 0) + 1;
     m = e === 'anahtar' ? 'Drive yedeği alınamadı: köprü anahtarı tutmuyor' : e === 'eski' ? 'Drive yedeği için köprü kodunu güncelle: Ayarlar → Köprü kodunu kopyala, Google\'da yapıştırıp yeni sürüm olarak dağıt' : 'Drive yedeği alınamadı: internet bağlantısını kontrol et';
@@ -844,7 +1008,7 @@ function submitT() {
   if (!date) return toast('Tarih seçin');
   if (!(a > 0)) return toast('Tutarı girin');
   TP().push({id: uid(), date, amount: r2(a), type, due: type === 'cheque' ? ($('#t-due').value || null) : null, note: $('#t-note').value.trim() || null, party: AYRI() || null, created: stamp()});
-  save('Ödeme kaydedildi'); render(); toast(TL(r2(a)) + ' ödeme kaydedildi');
+  const saved = save('Ödeme kaydedildi'); render(); if (saved) toast(TL(r2(a)) + ' ödeme kaydedildi');
 }
 function vAyri() {
   if (!AYRI()) return hero('Diğer alıcı', 'Hasat hesabına katmak istemediğin ikinci bir alıcı için ayrı sayfa.') + `<section class="card"><h3>Bu sayfa kapalı</h3><p class="sub">Malının bir kısmını başka bir yere (örneğin bir kooperatife) veriyorsan ve bunu hasat toplamlarına katmak istemiyorsan, Ayarlar'dan bu alıcının adını yaz. Faturaları ve aldığın paralar burada ayrı tutulur.</p><div class="btns"><button class="pri" data-act="ayarlar">Ayarları aç</button></div></section>`;
@@ -991,10 +1155,10 @@ function vKurulum() {
   <section class="card"><h3>Önce bakmak mı istersin?</h3><p class="sub">Uygulamayı uydurma örnek kayıtlarla gez. Sonra Menü → Örnek verileri sil ile kendi kayıtlarına başlarsın.</p>
   <div class="btns"><button class="sec" style="flex:1" data-act="ornek">Örnek verilerle dene</button></div></section>`;
 }
-function submitK() { const m = ayarOku(document); if (m) return fail(m); ST().kurulum = today(); save('Ayarlar kaydedildi'); location.hash = 'hasat'; render(true); toast('Hazır, ilk hasadını girebilirsin'); }
+function submitK() { const m = ayarOku(document); if (m) return fail(m); ST().kurulum = today(); if (!save('Ayarlar kaydedildi')) return; location.hash = 'hasat'; render(true); toast('Hazır, ilk hasadını girebilirsin'); }
 function ayarDlg() {
   dialog(`<h3>Ayarlar</h3><form class="card" id="fa" novalidate>${ayarAlan()}<div class="btns"><button type="button" class="sec" data-close>Vazgeç</button><button class="pri">Kaydet</button></div><p class="err" id="a-err"></p></form>`, d => {
-    d.querySelector('#fa').onsubmit = e => { e.preventDefault(); const m = ayarOku(d); if (m) { d.querySelector('#a-err').textContent = m; return; } d.remove(); save('Ayarlar kaydedildi'); render(); toast('Ayarlar kaydedildi'); };
+    d.querySelector('#fa').onsubmit = e => { e.preventDefault(); const m = ayarOku(d); if (m) { d.querySelector('#a-err').textContent = m; return; } d.remove(); const saved = save('Ayarlar kaydedildi'); render(); if (saved) toast('Ayarlar kaydedildi'); };
   });
 }
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
@@ -1028,12 +1192,12 @@ function ornekVeri() {
   return X;
 }
 function ornekYukle() {
-  const go = () => { if (CNT(S)) bkSave('onceki', S, 'Örnek verilerden önceki hal'); S = ornekVeri(); ui.edit = null; location.hash = 'hasat'; save('Örnek veriler yüklendi'); render(true); toast('Örnek veriler yüklendi'); };
+  const go = async () => { if (!await restoreState(ornekVeri(), 'Örnek verilerden önceki hal', 'Örnek veriler yüklendi')) return; location.hash = 'hasat'; render(true); toast('Örnek veriler yüklendi'); };
   if (CNT(S)) confirmDlg('Örnek veriler yüklensin mi?', `Bu telefondaki ${CNT(S)} kayıt örnek verilerle değiştirilecek.`, 'Yükle', go); else go();
 }
 function ornekSil() {
-  confirmDlg('Örnek veriler silinsin mi?', 'Bütün örnek kayıtlar silinir ve kurulum ekranı açılır. Örneklerin üstüne kendi kaydını girdiysen o da silinir.', 'Sil', () => {
-    bkSave('onceki', S, 'Örnek veriler silinmeden önce'); S = JSON.parse(JSON.stringify(window.SEED)); S.invoices = []; ui.edit = null; save('Örnek veriler silindi'); location.hash = 'hasat'; render(true); toast('Örnek veriler silindi');
+  confirmDlg('Örnek veriler silinsin mi?', 'Bütün örnek kayıtlar silinir ve kurulum ekranı açılır. Örneklerin üstüne kendi kaydını girdiysen o da silinir.', 'Sil', async () => {
+    if (!await restoreState(window.SEED, 'Örnek veriler silinmeden önce', 'Örnek veriler silindi')) return; location.hash = 'hasat'; render(true); toast('Örnek veriler silindi');
   });
 }
 
@@ -1051,7 +1215,7 @@ function render(top) {
   if (top) scrollTo(0, 0);
 }
 function fail(m) { $('#err').textContent = m; }
-function done(msg) { ui.edit = null; save(msg); render(); toast(msg); }
+function done(msg) { ui.edit = null; const saved = save(msg); render(); if (saved) toast(msg); }
 let tt;
 function toast(msg, undo) {
   document.querySelector('.toast')?.remove(); clearTimeout(tt);
@@ -1081,20 +1245,20 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button,[data-season]'); if (!b || b.closest('.dlg')) return;
   if (b.dataset.detail) { hDetail(b.dataset.detail); return; }
   if (b.dataset.tinv) { tDetail(b.dataset.tinv); return; }
-  if (b.dataset.chkok) { if (!SEEN().includes(b.dataset.chkok)) SEEN().push(b.dataset.chkok); save('Uyarı kapatıldı'); render(); toast('Uyarı kapatıldı'); return; }
+  if (b.dataset.chkok) { if (!SEEN().includes(b.dataset.chkok)) SEEN().push(b.dataset.chkok); const saved = save('Uyarı kapatıldı'); render(); if (saved) toast('Uyarı kapatıldı'); return; }
   if (b.dataset.chk) { const [k, no] = b.dataset.chk.split(':'), i = (k === 'ana' ? S.invoices : ayri).find(x => x.no === no); if (i) invDlg(i, k); return; }
   if (b.dataset.tpdel) { const x = TP().find(y => y.id === b.dataset.tpdel); if (x) confirmDlg('Ödeme silinsin mi?', `${fd(x.date)} · ${TL(Number(x.amount))}. Silinen kayıtlar menüsünden geri getirilebilir.`, 'Sil', () => remove('t', x.id)); return; }
   if (b.dataset.shipun) { confirmDlg('Kasa bu faturadan ayrılsın mı?', 'Kasa tekrar "Fatura bekleniyor" olur ve bu faturaya bir daha bağlanmaz. Faturaya ve hasat kayıtlarına başka bir şey olmaz.', 'Ayır', () => unShip(b.dataset.shipun)); return; }
-  if (b.dataset.shipdel) { const a = SH(), i = a.findIndex(s => s.id === b.dataset.shipdel); if (i < 0) return; const [g] = a.splice(i, 1); save('Giden kasa silindi'); render(); toast('Giden kasa silindi', () => { a.splice(i, 0, g); save('Geri alındı'); render(); }); return; }
+  if (b.dataset.shipdel) { const a = SH(), i = a.findIndex(s => s.id === b.dataset.shipdel); if (i < 0) return; const [g] = a.splice(i, 1); const saved = save('Giden kasa silindi'); render(); if (saved) toast('Giden kasa silindi', () => { a.splice(i, 0, g); save('Geri alındı'); render(); }); return; }
   if (b.dataset.gmail) { gmailCheck(true); return; }
   if (b.dataset.addinv) { const i = S.invoices.find(i => i.no === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
     i.left = i.left.filter(k => isUrun(i.lines[k]));
     const sameAll = !i.links.length && i.lines.every(isUrun), net = sameAll ? Number(i.payable) : payShare(i.left.reduce((t, k) => t + Number(i.lines[k].amount), 0), i);
-    i.added = harvestFromLines(i, i.left, net); if (!sameAll) i.addedNetComputed = true; i.left = []; save('Fatura satırı tabloya eklendi'); render(); toast('Tabloya eklendi'); } return; }
+    i.added = harvestFromLines(i, i.left, net); if (!sameAll) i.addedNetComputed = true; i.left = []; const saved = save('Fatura satırı tabloya eklendi'); render(); if (saved) toast('Tabloya eklendi'); } return; }
   if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); ui.edit = {t, id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
   if (b.dataset.cat) { ui.cat = b.dataset.cat; render(); return; }
   if (b.dataset.ptype) { ui.ptype = b.dataset.ptype; ui.ptypeId = ui.edit ? ui.edit.id : null; keepForm(render); return; }
-  if (b.dataset.collect) { const x = S.payments.find(x => x.id === b.dataset.collect); if (!x) { render(); return; } const prev = {...x}; Object.assign(x, {status: 'collected', collectedOn: today(), updated: stamp()}); save('Çek tahsil edildi'); render(); toast('Çek tahsil edildi', () => { Object.assign(x, prev); save(); render(); }); return; }
+  if (b.dataset.collect) { const x = S.payments.find(x => x.id === b.dataset.collect); if (!x) { render(); return; } const prev = {...x}; Object.assign(x, {status: 'collected', collectedOn: today(), updated: stamp()}); const saved = save('Çek tahsil edildi'); render(); if (saved) toast('Çek tahsil edildi', () => { Object.assign(x, prev); save(); render(); }); return; }
   if (b.dataset.season) { S.active = b.dataset.season; ui.edit = null; save('Sezon değişti'); location.hash = 'hasat'; render(true); return; }
   const a = b.dataset.act;
   if (a === 'ayarlar') { ayarDlg(); return; }
@@ -1104,7 +1268,7 @@ document.addEventListener('click', e => {
   if (a === 'more') { ui.more = !ui.more; render(); }
   if (a === 'cancel') { ui.edit = null; render(); }
   if (a === 'delete') { const e = ui.edit; confirmDlg('Kayıt silinsin mi?', 'Silinen kayıtlar menüsünden geri getirilebilir.', 'Sil', () => remove(e.t, e.id)); return; }
-  if (a === 'season-save') { const s = season(); s.name = $('#s-name').value.trim() || s.name; s.start = $('#s-start').value || s.start; save('Sezon kaydedildi'); render(); toast('Sezon kaydedildi'); }
+  if (a === 'season-save') { const s = season(); s.name = $('#s-name').value.trim() || s.name; s.start = $('#s-start').value || s.start; const saved = save('Sezon kaydedildi'); render(); if (saved) toast('Sezon kaydedildi'); }
   if (a === 'season-new') dialog(`<h3>Yeni sezon</h3><p class="note" style="font-size:15px">${esc(season().name)} kapanır ve arşive geçer. Kayıtları silinmez, Sezonlar sekmesinden her zaman açılabilir.</p>
     <label for="n-name">Yeni sezonun adı</label><input id="n-name" value="${new Date().getFullYear() + 1} Bahar sezonu"><div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">Başlat</button></div>`,
     d => d.querySelector('#ok').onclick = () => { bkSave('onceki', S, 'Yeni sezon öncesi'); season().closed = today(); const id = 's' + uid().slice(0, 8); S.seasons.push({id, name: d.querySelector('#n-name').value.trim() || 'Yeni sezon', start: today(), closed: null}); S.active = id; d.remove(); save('Yeni sezon başladı'); location.hash = 'hasat'; render(true); });
@@ -1112,8 +1276,8 @@ document.addEventListener('click', e => {
 function remove(t, id) {
   const arr = S[ARR[t]] || (S[ARR[t]] = []), i = arr.findIndex(x => x.id === id); if (i < 0) { ui.edit = null; render(); return; } const [gone] = arr.splice(i, 1);
   const tr = S.trash || (S.trash = []); tr.unshift({t, at: stamp(), item: gone}); if (tr.length > 200) tr.length = 200;
-  ui.edit = null; save('Kayıt silindi'); render();
-  toast('Kayıt silindi', () => { arr.splice(i, 0, gone); S.trash = (S.trash || []).filter(x => !(x.item && x.item.id === gone.id)); save('Geri alındı'); render(); });
+  ui.edit = null; const saved = save('Kayıt silindi'); render();
+  if (saved) toast('Kayıt silindi', () => { arr.splice(i, 0, gone); S.trash = (S.trash || []).filter(x => !(x.item && x.item.id === gone.id)); save('Geri alındı'); render(); });
 }
 const dot = s => { if (!s) return '—'; const [y, m, d] = s.split('-'); return d + '.' + m + '.' + y; };
 function invDetail(x) {
@@ -1163,13 +1327,17 @@ function trashDlg() {
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-un]').forEach(b => b.onclick = () => {
     const [x] = S.trash.splice(Number(b.dataset.un), 1), arr = S[ARR[x.t]] || (S[ARR[x.t]] = []);
     if (!arr.some(y => y.id === x.item.id)) arr.push(x.item);
-    d.remove(); save('Kayıt geri getirildi'); render(); toast(TK[x.t] + ' kaydı geri getirildi');
+    d.remove(); const saved = save('Kayıt geri getirildi'); render(); if (saved) toast(TK[x.t] + ' kaydı geri getirildi');
   }));
 }
 async function backupsDlg() {
   const dl = dialog(`<h3>Otomatik yedekler</h3><p class="note" style="font-size:15px">Yükleniyor…</p>`);
   let list = [];
   try { if (db) { const q = await db.collection('backups').get(); list = q.docs.map(x => ({id: x.id, ...x.data()})); } else list = lbkList(); list = list.filter(x => x.state).sort((a, b) => b.at.localeCompare(a.at)); } catch (e) {}
+  try {
+    const previous = JSON.parse(localStorage.getItem(KEY + '.beforeSync'));
+    if (previous && validState(previous.state)) list.unshift(previous);
+  } catch (e) {}
   dl.remove();
   const c = x => `${x.counts.hasat} hasat · ${x.counts.masraf} masraf · ${x.counts.tahsilat} tahsilat · ${x.counts.fatura} fatura`;
   dialog(`<h3>Otomatik yedekler</h3><p class="note" style="font-size:15px">${db ? 'Uygulama her gün buluta bir yedek alır. Son 31 günün günlük yedeği ve her ayın ilk yedeği kalıcı olarak saklanır. Birden çok kayıt aynı anda kaybolursa önceki hali ayrıca korunur.' : 'Uygulama her gün bu telefonda bir yedek alır. Örnek veri ya da yedek dosyası yüklemeden önceki hal de saklanır. Son 5 yedek tutulur. Telefon değişirse bunlar da gider; Drive yedeği ya da telefona yedek al bu yüzden önemli.'}</p>
@@ -1178,7 +1346,7 @@ async function backupsDlg() {
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-bk]').forEach(b => b.onclick = () => {
     const x = list[Number(b.dataset.bk)]; d.remove();
     confirmDlg('Bu yedeğe dönülsün mü?', `${new Date(x.at).toLocaleString('tr-TR')} tarihli yedek (${c(x)}) şimdiki kayıtların yerine geçecek. Şimdiki hal de önce ayrıca yedeklenir, istersen ona geri dönebilirsin.`, 'Yedeğe dön', async () => {
-      await bkSave('onceki', S, 'Yedeğe dönmeden önceki hal'); S = JSON.parse(JSON.stringify(x.state)); if (!S.invoices) S.invoices = []; save('Yedeğe dönüldü'); render(true); toast('Yedeğe dönüldü');
+      if (!await restoreState(x.state, 'Yedeğe dönmeden önceki hal', 'Yedeğe dönüldü')) return; render(true); toast('Yedeğe dönüldü');
     });
   }));
 }
@@ -1221,8 +1389,27 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
   const f = d.querySelector('#m-file');
   d.querySelector('#m-rs').onclick = () => f.click();
   f.onchange = async () => {
-    try { const data = JSON.parse(await f.files[0].text()); if (!Array.isArray(data.seasons) || !data.seasons.length || !Array.isArray(data.harvests)) throw 0; if (!data.seasons.some(x => x && x.id === data.active)) data.active = (data.seasons.filter(x => !x.closed).slice(-1)[0] || data.seasons[0]).id; ['expenses', 'payments', 'invoices', 'shipments'].forEach(k => { if (!Array.isArray(data[k])) data[k] = []; }); if (!data.settings) data.settings = {};
-      confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => { await bkSave('onceki', S, 'Dosyadan yükleme öncesi'); const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : []; delete data.ayriFaturalar; S = data; if (!S.invoices) S.invoices = []; save('Yedek yüklendi'); if (db) { for (const t of tf) if (t && t.no && !ayri.some(i => i.no === t.no)) { try { await db.doc('ayri/' + t.no).set(t); } catch (e) {} } } else { S.ayriKayit = [...(S.ayriKayit || []), ...tf.filter(t => t && t.no && !(S.ayriKayit || []).some(i => i.no === t.no))]; save('Yedek yüklendi'); } d.remove(); render(true); toast('Yedek yüklendi'); });
+    try {
+      const data = JSON.parse(await f.files[0].text());
+      if (!Array.isArray(data.seasons) || !data.seasons.length || !Array.isArray(data.harvests)) throw 0;
+      if (!data.seasons.some(x => x && x.id === data.active)) data.active = (data.seasons.filter(x => !x.closed).slice(-1)[0] || data.seasons[0]).id;
+      for (const k of ['expenses', 'payments', 'invoices', 'shipments']) if (!(k in data)) data[k] = [];
+      if (!data.settings) data.settings = {};
+      if (!validState(data) || (data.ayriFaturalar != null && !Array.isArray(data.ayriFaturalar))) throw 0;
+      confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => {
+        const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : [];
+        delete data.ayriFaturalar;
+        if (!db) data.ayriKayit = [...(data.ayriKayit || []), ...tf.filter(t => t && t.no && !(data.ayriKayit || []).some(i => i.no === t.no))];
+        if (!await restoreState(data, 'Dosyadan yükleme öncesi', 'Yedek yüklendi')) return;
+        let missed = 0;
+        if (db) {
+          for (const t of tf) if (t && t.no && !ayri.some(i => i.no === t.no)) {
+            try { await db.doc('ayri/' + t.no).set(t); } catch (e) { missed++; }
+          }
+        }
+        d.remove(); render(true);
+        toast(missed ? missed + ' ayrı fatura yüklenemedi. Diğer kayıtlar yüklendi.' : 'Yedek yüklendi');
+      });
     } catch (e) { toast('Bu dosya Sera Hasat Takip yedeği değil'); }
     f.value = '';
   };
@@ -1231,4 +1418,5 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
 addEventListener('hashchange', () => { ui.edit = null; render(true); });
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
 }
