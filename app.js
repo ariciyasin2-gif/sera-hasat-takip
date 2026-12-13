@@ -513,6 +513,17 @@ function save(msg) {
   push();
   return true;
 }
+// Eski yedeklerde bağlantı eksik olabilir. Anahtarı farklı bir adrese taşımayın.
+function preserveBridge(previous, incoming) {
+  const from = previous.settings || {}, to = incoming.settings || {};
+  if (DEMO || from.ornek || to.ornek || !from.kopru || !from.kopruAnahtar) return;
+  const same = to.kopru && String(to.kopru).trim() === String(from.kopru).trim();
+  const matchingSeller = ['halciVkn','ayriVkn'].some(k => from[k] && from[k] === to[k]) &&
+    ['halciVkn','ayriVkn'].every(k => !to[k] || from[k] === to[k]);
+  if (same || (matchingSeller && !('kopru' in to) && !to.kopruAnahtar)) {
+    incoming.settings = {...to, kopru:from.kopru, kopruAnahtar:from.kopruAnahtar};
+  }
+}
 async function restoreState(data, why, msg) {
   if (!validState(data)) { toast('Yedek geçersiz. Kayıtlar değiştirilmedi.'); return false; }
   const before = S, snapshot = JSON.stringify(before);
@@ -523,6 +534,7 @@ async function restoreState(data, why, msg) {
     toast('Kayıtlar değişti. Geri yüklemeyi yeniden deneyin.'); return false;
   }
   S = JSON.parse(JSON.stringify(data));
+  preserveBridge(before, S);
   if (!S.invoices) S.invoices = [];
   if (!save(msg)) { S = before; return false; }
   ui.edit = null;
@@ -1346,7 +1358,7 @@ async function kopruDrive(manual) {
     if (!j || !j.tamam) throw 'eski';
     ST().lastDrive = today(); ST().driveFails = 0; const xl = body.xlsx && j.excel === true, xlUnknown = body.xlsx && j.excel == null; if (xl) ST().lastDriveXl = today();
     const saved = save('Google Drive\'a yedeklendi'); soft();
-    const result = 'JSON yedeği Google Drive\'a alındı' + (xl ? ' · Excel tablosu da alındı' : xlUnknown ? ' · Excel sonucu belirsiz; köprü kodunu güncelleyin' : xlTried ? ' · Excel tablosu alınamadı' : '') + ': ' + GD_DIR;
+    const result = 'JSON yedeği Google Drive\'a alındı' + (xl ? ' · Excel tablosu da alındı' : xlUnknown ? ' · Mevcut köprü Excel sonucunu ayrı bildirmiyor. Drive klasörünü kontrol edin.' : xlTried ? ' · Excel tablosu alınamadı' : '') + ': ' + GD_DIR;
     if (!saved || manual) toast(result + (saved ? '' : ' · Yedek tarihi bu cihaza kaydedilemedi'));
     else status(result);
   } catch (e) {

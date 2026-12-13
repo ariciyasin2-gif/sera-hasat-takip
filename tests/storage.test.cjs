@@ -616,7 +616,7 @@ for(const excel of [true,false,undefined]) test('Köprü Excel sonucunu ayrı bi
   await b.v.kopruDrive(true);
   assert.ok(b.api.state.settings.lastDrive);
   assert.equal(!!b.api.state.settings.lastDriveXl,excel===true);
-  assert.match(b.notices.join(' '),excel===true?/Excel.*da alındı/:excel===false?/Excel.*alınamadı/:/Excel.*belirsiz/);
+  assert.match(b.notices.join(' '),excel===true?/Excel.*da alındı/:excel===false?/Excel.*alınamadı/:/Excel.*ayrı bildirmiyor/);
 });
 
 test('Farklı UUID değerleri aynı numarada dahi birleşmez, eski kayıtta tek eşleşme korunur',async()=>{
@@ -644,4 +644,22 @@ test('İki sekmenin yedeği yazılamazsa seçim depodaki kaydı değiştirmez',a
   assert.equal(b.v.resolveTab(b.v.base,b.v.canonical(b.api.state),b.store.get(key),{'harvests:local':'mine'}),false);
   assert.equal(JSON.parse(a.store.get(key)).harvests[0].kg,4);
   assert.equal(b.api.state.harvests[0].kg,6);
+});
+
+test('Sürüm değişiminde ve eski yedekten dönüşte aynı köprünün anahtarı korunur',async()=>{
+  const settings={kopru:'https://script.google.com/macros/s/TEST/exec',kopruAnahtar:'TEST-KEY',halciVkn:'111'};
+  const b=await boot({raw:JSON.stringify({...state('x'),settings})});
+  assert.equal(b.api.state.settings.kopruAnahtar,'TEST-KEY');
+  for(const old of [{halciVkn:'111'},{...settings,kopruAnahtar:'OLD'}]){
+    assert.ok(await b.api.restoreState({...state('y'),settings:old},'test','test'));
+    assert.equal(b.api.state.settings.kopruAnahtar,'TEST-KEY');
+    assert.equal(b.api.state.settings.kopru,settings.kopru);
+  }
+});
+test('Köprü anahtarı farklı adrese, farklı firmaya veya kapatılmış köprüye aktarılmaz',async()=>{
+  for(const old of [{kopru:'https://script.google.com/macros/s/OTHER/exec'},{halciVkn:'222'},{halciVkn:'111',kopru:''}]){
+    const b=await boot({raw:JSON.stringify({...state('x'),settings:{kopru:'https://script.google.com/macros/s/TEST/exec',kopruAnahtar:'TEST-KEY',halciVkn:'111'}})});
+    assert.ok(await b.api.restoreState({...state('y'),settings:old},'test','test'));
+    assert.ok(!b.api.state.settings.kopruAnahtar);
+  }
 });
