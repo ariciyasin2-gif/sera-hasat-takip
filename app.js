@@ -62,6 +62,7 @@ try {
 if (!S) {
   recoveryScreen(raw);
 } else {
+try { seenRaw = localStorage.getItem(KEY); } catch (e) {}
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
 const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque'};
@@ -85,10 +86,22 @@ const norm = v => String(v || '').toLocaleUpperCase('tr-TR').normalize('NFD').re
 let db = null, cloud = 'yok', inflight = false, again = false, lastMsg = 'Kaydedildi', inbox = [], ready = false, deferred = false;
 const hm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
 function status(t) { $('#sync').textContent = t; }
+/* Bulutsuz kullanımda aynı telefonda iki sekme açıksa: yazmadan önce diğer sekmenin yazdığı alınır ve kayıt kayıt birleştirilir */
+let seenRaw = null;
+function tabMerge() {
+  if (hasClaude || DEMO) return;
+  try {
+    const cur = localStorage.getItem(KEY); if (!cur || !seenRaw || cur === seenRaw) return;
+    const o = JSON.parse(seenRaw), t = JSON.parse(cur); if (!validState(o) || !validState(t)) return;
+    let m = merge3(o, S, t); if (m.clash.length) m = merge3(o, S, t, Object.fromEntries(m.clash.map(x => [x.id, 'mine'])));
+    if (validState(m.data)) S = m.data;
+  } catch (e) {}
+}
 function cache() {
-  try { localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) {}
+  tabMerge();
+  try { const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = j; return true; } catch (e) {}
   /* Yer kalmadıysa önce eşitleme için tutulan bulut kopyası silinir; asıl kayıt her zaman önceliklidir */
-  try { localStorage.removeItem(KEY + '.base'); localStorage.setItem(KEY, JSON.stringify(S)); return true; } catch (e) { return false; }
+  try { localStorage.removeItem(KEY + '.base'); const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = j; return true; } catch (e) { return false; }
 }
 const lbkList = () => { try { return JSON.parse(localStorage.getItem(LBK)) || []; } catch (e) { return []; } };
 function lbkSave(path, data, why) {
@@ -101,18 +114,20 @@ function lbkSave(path, data, why) {
 const CNT = x => x ? ['harvests', 'expenses', 'payments', 'invoices', 'tpay', 'shipments', 'ayriKayit'].reduce((t, k) => t + (Array.isArray(x[k]) ? x[k].length : 0), 0) : 0;
 const cnts = x => ({hasat: (x.harvests || []).length, masraf: (x.expenses || []).length, tahsilat: (x.payments || []).length, fatura: (x.invoices || []).length});
 let lastCloud = null;
+/* "Önceki hal" yedekleri her seferinde ayrı bir yere yazılır: art arda iki geri yükleme ilk hali silmez. Başarılıysa yedeğin adı döner. */
 async function bkSave(path, data, why) {
   if (!data || (path !== 'onceki' && !path.startsWith('cakisma-') && !CNT(data))) return false;
+  const id = path === 'onceki' ? 'onceki-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6) : path;
   if (!db) {
-    try { return lbkSave(path === 'onceki' ? 'onceki-' + Date.now() : path, data, why); }
+    try { return lbkSave(id, data, why) ? id : false; }
     catch (e) { return false; }
   }
-  try { await db.doc('backups/' + path).set({at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))}); return true; } catch (e) { return false; }
+  try { await db.doc('backups/' + id).set({at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))}); return id; } catch (e) { return false; }
 }
 async function bkSaveVerified(path, data, why) {
-  if (!await bkSave(path, data, why)) return false;
-  if (!db) { const x = lbkList()[0]; return !!x && canonical(x.state) === canonical(data); }
-  try { const g = typeof db.doc('backups/' + path).get === 'function' ? await db.doc('backups/' + path).get() : null; return !g || (g.exists && CNT((g.data() || {}).state) === CNT(data)); } catch (e) { return false; }
+  const id = await bkSave(path, data, why); if (!id) return false;
+  if (!db) { const x = lbkList().find(y => y.id === id); return !!x && canonical(x.state) === canonical(data); }
+  try { const ref = db.doc('backups/' + id), g = typeof ref.get === 'function' ? await ref.get() : null; return !g || (g.exists && CNT((g.data() || {}).state) === CNT(data)); } catch (e) { return false; }
 }
 async function autoBackup() {
   if (!CNT(S) || ST().ornek) return;
@@ -153,7 +168,8 @@ const same = (a, b) => canonical(strip(a)) === canonical(strip(b));
 const RCOLS = ['seasons', 'harvests', 'expenses', 'payments', 'invoices', 'shipments', 'tpay', 'trash', 'ayriKayit'];
 const RKEY = {invoices: x => (x.vkn || '') + ':' + x.no, ayriKayit: x => (x.vkn || '') + ':' + x.no, trash: x => (x.t || '') + ':' + (x.item && x.item.id) + ':' + (x.at || '')};
 /* base: iki cihazın en son ortak gördüğü bulut hali. Aynı kayıt iki yerde farklı değiştiyse birleştirilmez, çakışma sayılır. */
-function merge3(base, mine, theirs) {
+/* pick: çakışan kayıt için kullanıcının seçimi ({'harvests:id': 'mine' | 'theirs'}). Seçilmeyen çakışma clash listesine girer. */
+function merge3(base, mine, theirs, pick = {}) {
   const out = JSON.parse(JSON.stringify(theirs)), clash = [], dupInv = new Set(), mineOnly = new Set();
   for (const c of RCOLS) {
     const kf = RKEY[c] || (x => x.id), key = x => x && kf(x) != null ? String(kf(x)) : null;
@@ -162,18 +178,19 @@ function merge3(base, mine, theirs) {
     if (!M.size && !B.size) continue;
     let res = Array.isArray(out[c]) ? out[c].slice() : [];
     const put = (k, v) => { const i = res.findIndex(x => key(x) === k); if (i >= 0) res[i] = JSON.parse(JSON.stringify(v)); else res.push(JSON.parse(JSON.stringify(v))); };
+    const choose = (k, m, t, onMine) => { const id = c + ':' + k; if (pick[id] === 'mine') onMine(); else if (pick[id] !== 'theirs') clash.push({id, c, mine: m || null, theirs: t || null}); };
     for (const [k, m] of M) {
       const b = B.get(k), t = T.get(k);
       if (b && same(m, b)) continue;
       if (!b) {
         if (!t) { put(k, m); if (c === 'harvests') mineOnly.add(k); }
-        else if (!same(m, t)) { if (c === 'invoices') dupInv.add(k); else if (c !== 'trash') clash.push(c + ':' + k); }
+        else if (!same(m, t)) { if (c === 'invoices') dupInv.add(k); else if (c !== 'trash') choose(k, m, t, () => put(k, m)); }
         continue;
       }
-      if (!t) { clash.push(c + ':' + k); continue; }
-      if (same(t, b) || same(t, m)) put(k, m); else clash.push(c + ':' + k);
+      if (!t) { choose(k, m, null, () => put(k, m)); continue; }
+      if (same(t, b) || same(t, m)) put(k, m); else choose(k, m, t, () => put(k, m));
     }
-    for (const [k, b] of B) if (!M.has(k)) { const t = T.get(k); if (t && !same(t, b)) clash.push(c + ':' + k); else res = res.filter(x => key(x) !== k); }
+    for (const [k, b] of B) if (!M.has(k)) { const t = T.get(k); if (t && !same(t, b)) choose(k, null, t, () => { res = res.filter(x => key(x) !== k); }); else res = res.filter(x => key(x) !== k); }
     out[c] = res;
   }
   /* Aynı fatura iki cihazda birden eklendiyse buluttaki kalır; bu cihazın o faturadan açtığı hasat tekrar eklenmez */
@@ -190,9 +207,10 @@ function merge3(base, mine, theirs) {
 }
 /* Bu cihazda gönderilmemiş değişiklik varken bulut değiştiyse: çakışma yoksa birleştir, varsa eşitlemeyi durdurup sor */
 function mergeCloud(d) {
-  if (!syncBase || conflict) return false;
+  if (!syncBase) return false;
   const m = merge3(syncBase, S, d);
-  if (m.clash.length || !validState(m.data)) return false;
+  if (m.clash.length) return m.clash;
+  if (!validState(m.data)) return false;
   if (!acceptCloud(m.data)) return true;
   setBase(d); lastCloud = d;
   if (canonical(m.data) !== canonical(d)) { markPending(); push(); }
@@ -245,27 +263,74 @@ function acceptCloud(data, dropOk) {
   }
   return true;
 }
-function showConflict() {
+let clashes = [];
+const CDESC = {harvests: 'Hasat', expenses: 'Masraf', payments: 'Tahsilat', invoices: 'Fatura', shipments: 'Giden kasa', tpay: 'Diğer alıcı ödemesi', seasons: 'Sezon', ayriKayit: 'Diğer alıcı faturası'};
+function recDesc(c, x) {
+  if (!x) return 'Silinmiş';
+  if (c === 'harvests') return fd(x.date) + ' · ' + num(x.kg, 0) + ' kg' + (x.price ? ' × ' + TL(x.price) : '') + ' · ' + TL(x.net);
+  if (c === 'expenses') return fd(x.date) + ' · ' + (x.desc || x.cat || '') + ' · ' + TL(x.amount, 0);
+  if (c === 'payments' || c === 'tpay') return fd(x.date) + ' · ' + TL(x.amount, 0) + (x.status ? ' · ' + (PST[x.status] || x.status) : '');
+  if (c === 'shipments') return fd(x.date) + ' · ' + num(x.kasa, 0) + ' kasa';
+  if (c === 'seasons') return (x.name || '') + (x.closed ? ' (kapalı)' : '');
+  return x.no || x.id || '';
+}
+/* Çakışma: yalnızca iki cihazda farklı değişen kayıtlar sorulur; geri kalan her şey (çakışma sırasında girilenler dahil) birleşir */
+function showConflict(list) {
+  if (list) clashes = list;
   conflict = true;
   ready = false;
-  status('Yerel kayıtlarla bulut arasında çakışma var. Eşitleme durdu.');
-  const sync = $('#sync');
+  status(clashes.length ? clashes.length + ' kayıt iki cihazda farklı değiştirildi; hangisinin kalacağını seç. Kayıtların bu telefonda duruyor.' : 'Yerel kayıtlarla bulut arasında çakışma var. Eşitleme durdu.');
   const button = document.createElement('button');
   button.className = 'sec';
-  button.textContent = 'Kopyaları incele';
-  button.onclick = () => dialog('<h3>Kayıtlar farklı</h3><p>Bu cihazdaki değişiklikler buluta gönderilmedi. İki kopyayı indirip karşılaştırabilirsiniz. Bulut kopyasını açarsanız önce cihazdaki kayıtlar yedeklenir.</p><div class="btns"><button id="localCopy">Cihazı indir</button><button id="cloudCopy">Bulutu indir</button></div><button id="useCloud">Bulut kopyasını aç</button><button data-close>Yerelde kal</button>', d => {
-    const remote = lastCloud, local = canonical(S);
-    d.querySelector('#localCopy').onclick = () => deliver('cihaz.json', JSON.stringify(S), 'application/json');
-    d.querySelector('#cloudCopy').onclick = () => deliver('bulut.json', JSON.stringify(remote), 'application/json');
-    d.querySelector('#useCloud').onclick = () => confirmDlg('Bulut kopyası açılsın mı?', 'Bu cihazdaki kayıtlar yedeklenip buluttaki kayıtlarla değiştirilecek.', 'Yedekle ve aç', async () => {
-      if (!conflict || remote !== lastCloud || local !== canonical(S)) return toast('Kayıtlar değişti. Kopyaları yeniden inceleyin.');
-      const saved = await bkSave('cakisma-' + Date.now(), S, 'Bulut kopyasına geçmeden önce');
-      if (!saved || !conflict || remote !== lastCloud || local !== canonical(S)) return toast('İşlem durduruldu. Kayıtlar korunuyor.');
-      if (!acceptCloud(remote)) return;
-      d.remove();
+  button.style.cssText = 'margin-left:8px;min-height:34px;font-size:13px;padding:0 10px';
+  button.textContent = clashes.length ? 'Seç' : 'Kopyaları incele';
+  button.onclick = conflictDlg;
+  $('#sync').append(button);
+}
+async function resolveConflict(choice, remote, local) {
+  if (!conflict || remote !== lastCloud || local !== canonical(S)) { toast('Kayıtlar bu arada değişti. Yeniden seç.'); return false; }
+  let next;
+  if (syncBase) {
+    const picks = typeof choice === 'string' ? Object.fromEntries(clashes.map(x => [x.id, choice])) : choice;
+    const m = merge3(syncBase, S, remote, picks);
+    if (m.clash.length) { showConflict(m.clash); toast('Yeni bir farklılık çıktı. Yeniden seç.'); return false; }
+    if (!validState(m.data)) { toast('Birleştirilemedi. Kayıtlar değiştirilmedi.'); return false; }
+    next = m.data;
+  } else next = choice === 'mine' ? JSON.parse(JSON.stringify(S)) : remote;
+  /* Önce iki taraf da yedeklenir; yedek alınamazsa hiçbir şey değişmez */
+  const t = Date.now();
+  if (!await bkSave('cakisma-' + t, S, 'Çakışma çözülmeden önce bu telefondaki hal') || !await bkSave('cakisma-bulut-' + t, remote, 'Çakışma çözülmeden önce buluttaki hal')) { toast('Güvenlik yedeği alınamadı. Kayıtlar değiştirilmedi.'); return false; }
+  if (!conflict || remote !== lastCloud || local !== canonical(S)) { toast('Kayıtlar bu arada değişti. Yeniden seç.'); return false; }
+  if (!acceptCloud(next, true)) return false;
+  setBase(remote); lastCloud = remote; clashes = [];
+  if (canonical(next) !== canonical(remote)) { markPending(); push(); }
+  toast('Kayıtlar birleştirildi');
+  return true;
+}
+function conflictDlg() {
+  if (syncBase && lastCloud) clashes = merge3(syncBase, S, lastCloud).clash;
+  const remote = lastCloud, local = canonical(S), pick = {};
+  const rows = clashes.map((x, i) => `<li style="display:block"><b>${esc(CDESC[x.c] || x.c)}</b><div class="seg" style="margin-top:6px">
+    <button type="button" data-pk="${i}" data-v="mine" style="min-height:56px;line-height:1.25">Bu telefondaki<br><small>${esc(recDesc(x.c, x.mine))}</small></button>
+    <button type="button" data-pk="${i}" data-v="theirs" style="min-height:56px;line-height:1.25">Buluttaki<br><small>${esc(recDesc(x.c, x.theirs))}</small></button></div></li>`).join('');
+  dialog(`<h3>Kayıtlar farklı</h3>${clashes.length
+    ? `<p class="note" style="font-size:15px">Aşağıdaki ${clashes.length > 1 ? clashes.length + ' kayıt' : 'kayıt'} iki cihazda farklı değiştirildi. Her biri için hangisinin kalacağını seç. Diğer bütün kayıtlar, iki cihazda girilen yeniler dahil, kendiliğinden birleşir. Önce iki taraf da yedeklenir.</p><ul class="list">${rows}</ul><div class="btns"><button class="pri" id="cfApply" disabled>Seçimleri uygula</button></div>`
+    : `<p class="note" style="font-size:15px">Bu telefondaki değişiklikler buluta gönderilmedi ve kayıt kayıt karşılaştırılamıyor. Hangi kopyanın kalacağını seç; diğeri önce yedeklenir, istersen ona geri dönebilirsin.</p>`}
+    <div class="btns"><button class="sec" id="useLocal" style="flex:1">${clashes.length ? 'Hepsinde bu telefondaki' : 'Bu telefondakini kullan'}</button><button class="sec" id="useCloud" style="flex:1">${clashes.length ? 'Hepsinde buluttaki' : 'Buluttakini kullan'}</button></div>
+    <div class="btns"><button class="sec" id="localCopy" style="flex:1">Telefondakini indir</button><button class="sec" id="cloudCopy" style="flex:1">Buluttakini indir</button></div>
+    <div class="btns"><button class="sec" data-close style="flex:1">Sonra karar ver</button></div>`, d => {
+    const run = async ch => { const b = [...d.querySelectorAll('button')]; b.forEach(x => x.disabled = true); if (await resolveConflict(ch, remote, local)) d.remove(); else { d.remove(); } };
+    d.querySelectorAll('[data-pk]').forEach(b => b.onclick = () => {
+      pick[clashes[b.dataset.pk].id] = b.dataset.v;
+      d.querySelectorAll(`[data-pk="${b.dataset.pk}"]`).forEach(x => x.classList.toggle('on', x === b));
+      const ap = d.querySelector('#cfApply'); if (ap) ap.disabled = Object.keys(pick).length < clashes.length;
     });
+    const ap = d.querySelector('#cfApply'); if (ap) ap.onclick = () => run({...pick});
+    d.querySelector('#useLocal').onclick = () => run('mine');
+    d.querySelector('#useCloud').onclick = () => run('theirs');
+    d.querySelector('#localCopy').onclick = () => deliver('telefondaki.json', JSON.stringify(S), 'application/json');
+    d.querySelector('#cloudCopy').onclick = () => deliver('buluttaki.json', JSON.stringify(remote), 'application/json');
   });
-  sync.append(button);
 }
 async function push() {
   if (conflict) return showConflict();
@@ -287,7 +352,7 @@ async function push() {
         const cur = await ref.get(), r = cur && cur.exists ? JSON.parse(JSON.stringify(cur.data())) : null;
         if (r && validState(r) && canonical(r) !== canonical(syncBase)) {
           const m = merge3(syncBase, S, r);
-          if (m.clash.length || !validState(m.data)) { lastCloud = r; inflight = false; return showConflict(); }
+          if (m.clash.length || !validState(m.data)) { lastCloud = r; inflight = false; return showConflict(m.clash); }
           const before = S; S = m.data; if (!cache()) { S = before; throw {code: 'yerel'}; }
           setBase(r); lastCloud = r; ayriSet(); soft();
           if (canonical(S) === canonical(r)) continue;
@@ -662,7 +727,7 @@ async function gmailCheck(manual) {
         }
         if (!d.invoices) d.invoices = [];
         lastCloud = d;
-        if (pendingCloud && canonical(d) !== canonical(S)) { if (mergeCloud(d)) return; return showConflict(); }
+        if (pendingCloud && canonical(d) !== canonical(S)) { const mr = mergeCloud(d); if (mr === true) return; return showConflict(Array.isArray(mr) ? mr : []); }
         acceptCloud(d);
       } else if (!ready && !conflict) { ready = true; markPending(); push(); importInbox(); gmailCheck(); }
     }
@@ -678,7 +743,18 @@ setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
 if (!hasClaude) { setTimeout(() => gmailCheck(false), 1500); setTimeout(autoBackup, 3000); setTimeout(() => driveBackup(false), 6000); setTimeout(() => { ayriSet(); matchAyriShips(); }, 500); }
 /* Uygulama aynı telefonda iki sekmede açıksa biri diğerinin kaydını ezmesin */
-addEventListener('storage', e => { if (e.key === KEY && e.newValue && !db) { try { const d = JSON.parse(e.newValue); if (validState(d)) { S = d; if (!S.invoices) S.invoices = []; soft(); } } catch (x) {} } });
+addEventListener('storage', e => {
+  if (e.key !== KEY || !e.newValue || db) return;
+  try {
+    const d = JSON.parse(e.newValue); if (!validState(d)) return;
+    const o = seenRaw ? JSON.parse(seenRaw) : null; seenRaw = e.newValue;
+    if (o && validState(o) && canonical(o) !== canonical(S)) {
+      let m = merge3(o, S, d); if (m.clash.length) m = merge3(o, S, d, Object.fromEntries(m.clash.map(x => [x.id, 'theirs'])));
+      S = validState(m.data) ? m.data : d; if (canonical(S) !== canonical(d)) cache();
+    } else S = d;
+    if (!S.invoices) S.invoices = []; ayriSet(); soft();
+  } catch (x) {}
+});
 
 function AREA() { return String(ST().area || '').trim(); }
 function DON() { return Number(ST().donum) || 0; }
@@ -1521,11 +1597,11 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
       confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => {
         const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : [];
         delete data.ayriFaturalar;
-        if (!db) data.ayriKayit = [...(data.ayriKayit || []), ...tf.filter(t => t && t.no && !(data.ayriKayit || []).some(i => i.no === t.no))];
+        if (!db) data.ayriKayit = [...(data.ayriKayit || []), ...tf.filter(t => t && t.no && !(data.ayriKayit || []).some(i => sameInv(i, t)))];
         if (!await restoreState(data, 'Dosyadan yükleme öncesi', 'Yedek yüklendi')) return;
         let missed = 0;
         if (db) {
-          for (const t of tf) if (t && t.no && !ayri.some(i => i.no === t.no)) {
+          for (const t of tf) if (t && t.no && !ayri.some(i => sameInv(i, t))) {
             try { await db.doc('ayri/' + t.no).set(t); } catch (e) { missed++; }
           }
         }

@@ -17,7 +17,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   .replace(/^render\(\);\s*$/m, `
     render = () => {};
-    window.api = { save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict} };
+    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict} };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
@@ -291,8 +291,8 @@ test('Sadece giden kasa ya da ikinci alıcı kaydı olan cihaz da yedeklenir', a
   const onlyAyri = { ...state('x'), harvests: [], ayriKayit: [{ no: 'T1', lines: [], deductions: [] }] };
   assert.equal(b.api.CNT(onlyShip), 1);
   assert.equal(b.api.CNT(onlyAyri), 1);
-  assert.equal(await b.api.bkSave('g2026-01-01', onlyShip, 'Test'), true);
-  assert.equal(await b.api.bkSave('g2026-01-02', onlyAyri, 'Test'), true);
+  assert.equal(await b.api.bkSave('g2026-01-01', onlyShip, 'Test'), 'g2026-01-01');
+  assert.equal(await b.api.bkSave('g2026-01-02', onlyAyri, 'Test'), 'g2026-01-02');
   assert.equal(JSON.parse(b.store.get(backups)).length, 2);
 });
 
@@ -323,4 +323,56 @@ test('Güncellemede yalnızca uygulamanın kendi eski önbellekleri silinir', as
   let wait; on.activate({ waitUntil: p => wait = p });
   await wait;
   assert.deepEqual(deleted.sort(), ['sera-hasat-takip-v1', 'sera-hasat-takip-v2']);
+});
+
+test('Çakışmada yalnızca çakışan kayıt sorulur; çakışma sırasında girilen kayıt seçimden sonra buluta gider', async () => {
+  const b = await synced();
+  b.failDb('db:state');
+  b.api.state.harvests[0].kg = 5;
+  b.api.save(); await tick(); await tick();
+  b.failDb('');
+  const other = two('h1', 'h9'); other.harvests[0].kg = 7; b.docs.set('state/main', other);
+  await b.snapshot(other);
+  assert.equal(b.api.conflict, true);
+  assert.equal(b.api.clashes.map(x => x.id).join(), 'harvests:h1');
+  b.api.state.harvests.push({ id: 'h777', season: 's1', date: '2026-01-03', kg: 3 });
+  b.api.save(); await tick(); await tick();
+  assert.equal(b.api.conflict, true);
+  const id = b.api.clashes[0].id;
+  assert.equal(await b.api.resolveConflict({ [id]: 'mine' }, b.api.lastCloud, 'eski'), false); // ekran açıldıktan sonra değişen kayıt varsa uygulanmaz
+  const canon = d => JSON.stringify(d, (_, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x);
+  assert.equal(await b.api.resolveConflict({ [id]: 'mine' }, b.api.lastCloud, canon(b.api.state)), true);
+  await tick(); await tick(); await tick();
+  assert.equal(b.api.conflict, false);
+  assert.equal(ids(b.api.state), 'h1,h777,h9');
+  assert.equal(b.api.state.harvests.find(h => h.id === 'h1').kg, 5);
+  const cloud = b.docs.get('state/main');
+  assert.equal(ids(cloud), 'h1,h777,h9');
+  assert.equal(cloud.harvests.find(h => h.id === 'h1').kg, 5);
+  assert.ok([...b.docs.keys()].some(k => k.startsWith('backups/cakisma-bulut-')));
+});
+
+test('Çakışmada buluttaki seçilirse o kayıt buluttaki gibi olur, diğer yeni kayıtlar kalır', async () => {
+  const b = await synced();
+  b.failDb('db:state');
+  b.api.state.harvests[0].kg = 5;
+  b.api.state.harvests.push({ id: 'h2', season: 's1', date: '2026-01-02', kg: 2 });
+  b.api.save(); await tick(); await tick();
+  b.failDb('');
+  const other = two('h1'); other.harvests[0].kg = 7; b.docs.set('state/main', other);
+  await b.snapshot(other);
+  const canon = d => JSON.stringify(d, (_, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(k => [k, x[k]])) : x);
+  assert.equal(await b.api.resolveConflict('theirs', b.api.lastCloud, canon(b.api.state)), true);
+  await tick(); await tick(); await tick();
+  assert.equal(b.api.state.harvests.find(h => h.id === 'h1').kg, 7);
+  assert.equal(ids(b.docs.get('state/main')), 'h1,h2');
+});
+
+test('Art arda iki geri yüklemede ilk önceki hal de bulutta kalır', async () => {
+  const b = await synced();
+  await b.api.restoreState(two('h5'), 'Test 1', 'ok');
+  await b.api.restoreState(two('h6'), 'Test 2', 'ok');
+  const prev = [...b.docs.keys()].filter(k => k.startsWith('backups/onceki-'));
+  assert.equal(prev.length, 2);
+  assert.deepEqual(prev.map(k => ids(b.docs.get(k).state)).sort(), ['h1', 'h5']);
 });

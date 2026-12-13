@@ -1,5 +1,13 @@
 # Yenilikler
 
+## Aralık 2026 · İki telefonda aynı kayıt değişirse sadece o kayıt soruluyor
+
+- Aynı kaydı iki telefonda farklı değiştirirsen uygulama artık sadece o kaydı soruyor: "Bu telefondaki" mi, "Buluttaki" mi kalsın. Diğer bütün kayıtlar, bu arada girdiklerin dahil, kendiliğinden birleşiyor ve kaybolmuyor.
+- Seçim yapmadan önce iki tarafın hali de yedekleniyor. "Sonra karar ver" dersen kayıtların telefonda kalıyor; hazır olduğunda üstteki "Seç" düğmesine bas.
+- Yedekten ya da dosyadan art arda iki kez geri yüklersen, her seferindeki "önceki hal" ayrı yedek olarak kalıyor; ilki silinmiyor.
+- Bulut kullanmadan aynı telefonda uygulama iki sekmede açıksa, birinde girilen kayıt diğerinde girilince silinmiyor; iki sekmenin kayıtları birleşiyor.
+- Dosyadan geri yüklerken farklı firmaların aynı numaralı ikinci alıcı faturaları ayrı tutuluyor.
+
 ## Aralık 2026 · Ortalama fiyat doğru gösteriliyor
 
 - "Diğer özetler"deki **Ortalama fiyat** artık sadece fiyatı belli satışlardan hesaplanıyor. Örneğin 100 kg'ı 20 TL'den sattıysan ve 100 kg'ın fiyatı henüz belli değilse, ortalama 10 TL değil 20 TL görünür.
