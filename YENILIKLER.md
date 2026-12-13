@@ -1,5 +1,15 @@
 # Yenilikler
 
+## Aralık 2026 · Faturalar ve kayıtlar için düzeltmeler
+
+- Bozuk ya da tarihsiz bir e-fatura gelirse artık atlanır; arkasından gelen faturaların tabloya girmesini durdurmaz.
+- Eski bir sezona bakarken gelen fatura artık o eski sezona değil, açık (güncel) sezona yazılır.
+- Faturadan gelen bir hasadı kendin sildiysen, uygulama onu bir daha kendiliğinden geri eklemez. Silinen kayıtlar menüsünden istediğin zaman geri getirebilirsin.
+- Ayarları olmayan eski bir yedek yüklenince tutarlar "NaN" görünmüyor; kesinti oranı yoksa %12,8 kullanılır.
+- Tahsilatı düzenlerken Çek / Nakit arasında geçip "Vazgeç" dersen kayıt artık değişmiyor.
+- Başka bir telefondan silinmiş bir kaydı düzenleyip kaydedince uygulama donmuyor, uyarı veriyor.
+- Brütü sıfır yazan faturada tutarlar bozuk görünmüyor.
+
 ## Aralık 2026 · Ekrana tam sığıyor
 
 - Ana ekrana eklenen uygulamada sayfa artık sağa sola kaymıyor; uzun tutarlar ve çek satırları ekrandan taşmıyor. Kayıtların hiçbiri değişmedi, sadece görünüm düzeltildi.

@@ -34,6 +34,10 @@ const ST = () => S.settings || (S.settings = {});
 const URUN = () => String(ST().urun || '').trim();
 const HALCI = () => String(ST().halci || '').trim() || 'Halci';
 const AYRI = () => String(ST().ayri || '').trim();
+const KES = () => { const k = ST().kesinti; return k != null && k !== '' && Number(k) >= 0 && Number(k) < 100 ? Number(k) : 12.8; };
+/* Faturalar ve otomatik eklenen hasatlar her zaman açık (güncel) sezona girer; eski bir sezona bakılıyor olsa bile */
+const openSeason = () => ((S.seasons || []).filter(x => !x.closed).slice(-1)[0] || season()).id;
+const payShare = (amt, inv) => Number(inv.gross) > 0 ? r2(amt * Number(inv.payable) / Number(inv.gross)) : 0;
 const VKN = k => String(ST()[k] || '').replace(/\D/g, '');
 const norm = v => String(v || '').toLocaleUpperCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 /* ---------- Kayıt: bu cihaz + Claude veritabanı ---------- */
@@ -136,34 +140,35 @@ function matchAyriShips() {
 function harvestFromLines(inv, idx, net) {
   const ls = idx.map(i => inv.lines[i]), prices = [...new Set(ls.map(l => Number(l.price)))];
   const sh = shipsOf(inv), kasa = sh.reduce((t, s) => t + Number(s.kasa), 0) || null;
-  const h = {id: uid(), season: S.active, date: sh.length === 1 ? sh[0].date : inv.date, kasa, kasaFrom: kasa ? 'ship' : undefined, dateFrom: sh.length === 1 ? 'ship' : undefined, kg: ls.reduce((t, l) => t + Number(l.qty), 0), price: prices.length === 1 ? prices[0] : null, net,
+  const h = {id: uid(), season: inv.season || openSeason(), date: sh.length === 1 ? sh[0].date : inv.date, kasa, kasaFrom: kasa ? 'ship' : undefined, dateFrom: sh.length === 1 ? 'ship' : undefined, kg: ls.reduce((t, l) => t + Number(l.qty), 0), price: prices.length === 1 ? prices[0] : null, net,
     donum: DON() || null, area: AREA() || null, kime: ST().halci ? HALCI() : null, lines: ls, invoiceNo: inv.no, created: stamp(), updated: stamp()};
   S.harvests.push(h); return h.id;
 }
 function importInvoice(raw) {
   if (!raw || !raw.no || !Array.isArray(raw.lines) || S.invoices.some(i => i.no === raw.no)) return false;
   if (raw.vkn && VKN('halciVkn') && raw.vkn !== VKN('halciVkn')) return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw.date || '')) return false; /* tarihsiz bozuk fatura eklenmez, diğerlerini de durdurmaz */
   const inv = JSON.parse(JSON.stringify(raw)), {links, left} = linkInvoice(inv);
-  inv.links = links; inv.left = left; inv.added = null; inv.importedAt = stamp(); inv.season = S.active;
+  inv.links = links; inv.left = left; inv.added = null; inv.importedAt = stamp(); inv.season = openSeason();
   links.filter(L => L.fiyat).forEach(L => { const h = S.harvests.find(x => x.id === L.harvestIds[0]), l = inv.lines[L.line]; if (!h) return;
-    h.priceOld = h.price; h.price = Number(l.price); h.priceFrom = 'fatura'; h.netOld = h.net; h.net = r2(Number(l.amount) * Number(inv.payable) / Number(inv.gross)); h.netFrom = 'fatura'; h.updated = stamp(); });
+    h.priceOld = h.price; h.price = Number(l.price); h.priceFrom = 'fatura'; h.netOld = h.net; h.net = payShare(Number(l.amount), inv); h.netFrom = 'fatura'; h.updated = stamp(); });
   if (inv.lines.some(isUrun)) { const ln = links.flatMap(L => L.harvestIds); inv.ship = attachShips(inv, 'ana', ln.map(x => (S.harvests.find(h => h.id === x) || {}).date).filter(Boolean));
     if (inv.ship.length && ln.length === 1) { const h = S.harvests.find(x => x.id === ln[0]); if (h && !h.kasa) { h.kasa = shipsOf(inv).reduce((t, s) => t + Number(s.kasa), 0); h.kasaFrom = 'ship'; } } }
   if (left.length && !links.length) {
-    const all = inv.lines.every(isUrun), net = all ? Number(inv.payable) : r2(left.reduce((t, k) => t + Number(inv.lines[k].amount), 0) * Number(inv.payable) / Number(inv.gross));
+    const all = inv.lines.every(isUrun), net = all ? Number(inv.payable) : payShare(left.reduce((t, k) => t + Number(inv.lines[k].amount), 0), inv);
     inv.added = harvestFromLines(inv, left, net); inv.left = []; if (!all) inv.addedNetComputed = true;
   }
   S.invoices.push(inv); return true;
 }
 function restoreMissing() {
-  const has = new Set(S.harvests.map(h => h.id)); let n = 0;
-  const share = (inv, idx) => inv.lines.every(isUrun) && idx.length === inv.lines.length ? Number(inv.payable) : r2(idx.reduce((t, k) => t + Number(inv.lines[k].amount), 0) * Number(inv.payable) / Number(inv.gross));
+  const has = new Set(S.harvests.map(h => h.id)), del = new Set((S.trash || []).filter(x => x && x.t === 'h' && x.item).map(x => x.item.id)); let n = 0;
+  const share = (inv, idx) => inv.lines.every(isUrun) && idx.length === inv.lines.length ? Number(inv.payable) : payShare(idx.reduce((t, k) => t + Number(inv.lines[k].amount), 0), inv);
   S.invoices.forEach(inv => {
     (inv.links || []).forEach(L => {
       if (L.harvestIds.every(x => has.has(x))) return;
-      if (L.harvestIds.every(x => !has.has(x)) && isUrun(inv.lines[L.line])) { const id = harvestFromLines(inv, [L.line], share(inv, [L.line])); L.harvestIds = [id]; has.add(id); n++; }
+      if (L.harvestIds.every(x => !has.has(x)) && !L.harvestIds.some(x => del.has(x)) && isUrun(inv.lines[L.line])) { const id = harvestFromLines(inv, [L.line], share(inv, [L.line])); L.harvestIds = [id]; has.add(id); n++; }
     });
-    if (inv.added && !has.has(inv.added)) {
+    if (inv.added && !has.has(inv.added) && !del.has(inv.added)) {
       const idx = inv.lines.map((l, i) => i).filter(i => isUrun(inv.lines[i]));
       if (idx.length) { inv.added = harvestFromLines(inv, idx, share(inv, idx)); has.add(inv.added); n++; }
     }
@@ -186,7 +191,7 @@ function invRows(inv) {
 function importInbox() {
   if (!ready) return;
   const fresh = inbox.filter(x => x && x.no && !S.invoices.some(i => i.no === x.no)).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-  let n = 0; fresh.forEach(x => { if (importInvoice(x)) n++; });
+  let n = 0; fresh.forEach(x => { try { if (importInvoice(x)) n++; } catch (e) {} });
   if (n) { save(n + ' yeni fatura tabloya eklendi'); soft(); toast(n + ' yeni fatura eklendi'); }
 }
 const isUrun = l => { const u = norm(URUN()); return !u || norm(l && l.item).includes(u); };
@@ -319,10 +324,10 @@ async function kopruCheck(manual) {
     if (j && j.hata === 'anahtar') throw {k: 'anahtar'};
     for (const f of (j && j.faturalar) || []) {
       const x = String(f && f.xml || ''), raw = ublParse(x.slice(Math.max(0, x.indexOf('<'))));
-      if (!raw || !raw.no || known(raw.no)) continue;
+      if (!raw || !raw.no || !Array.isArray(raw.lines) || known(raw.no)) continue;
       const col = hv && raw.vkn === hv ? 'ana' : av && raw.vkn === av ? 'ayri' : null; if (!col) continue;
       raw.messageId = f.id; raw.source = 'gmail-kopru';
-      if (col === 'ana') { if (importInvoice(raw)) added++; }
+      if (col === 'ana') { try { if (importInvoice(raw)) added++; } catch (e) {} }
       else { (S.ayriKayit || (S.ayriKayit = [])).push(raw); ayriSet(); tAdded++; }
     }
     if (added || tAdded) { save((added + tAdded) + ' fatura Gmail\'den alındı'); toast((added + tAdded) + ' yeni fatura eklendi'); }
@@ -457,7 +462,7 @@ function vHasat() {
   let run = t.net;
   const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kime ? esc(x.kime) + ' · ' : ''}${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
   const lastPrice = list.find(x => x.price)?.price;
-  const k = S.settings.kesinti;
+  const k = KES();
   return ro() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
   `<div class="stats">${stat('Toplam hasat', KG(t.kg), true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>
   <button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
@@ -530,7 +535,7 @@ function submitS() {
   save('Giden kasa kaydedildi'); render(); toast(num(k, 0) + ' kasa kaydedildi · fatura bekleniyor');
 }
 function calcH() {
-  const kg = parse($('#h-kg').value), pr = parse($('#h-price').value), k = S.settings.kesinti, el = $('#h-net');
+  const kg = parse($('#h-kg').value), pr = parse($('#h-price').value), k = KES(), el = $('#h-net');
   if (!(kg > 0)) { el.innerHTML = '—'; return; }
   if (!(pr > 0)) { el.innerHTML = '—<small>Fiyat girilmedi; tutar sonra eklenebilir</small>'; return; }
   el.innerHTML = TL(r2(kg * pr * (1 - k / 100))) + `<small>Brüt ${TL(kg * pr)} · %${num(k, 1)} kesinti</small>`;
@@ -540,7 +545,9 @@ function submitH() {
   if (!date) return fail('Tarih seçin.');
   if (!(kg > 0)) return fail('Hasat miktarını girin.');
   const area = $('#h-area').value.trim() || null, kime = $('#h-kime').value.trim() || null, dn = parse($('#h-donum').value), ks = parse($('#h-kasa').value), donum = dn > 0 ? dn : null, kasa = ks > 0 ? ks : null;
-  const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - S.settings.kesinti / 100)) : 0;
+  const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - KES() / 100)) : 0;
+  const gone = () => { ui.edit = null; render(); toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); };
+  if (ui.edit && !S.harvests.some(x => x.id === ui.edit.id)) return gone();
   if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id); const keep = x.kg === kg && x.price === price; Object.assign(x, {date, kg, price, net: keep ? x.net : net, area, kime, donum, kasa, updated: stamp()}); }
   else S.harvests.push({id: uid(), season: S.active, date, kg, price, net, area, kime, donum, kasa, created: stamp(), updated: stamp()});
   done(ui.edit ? 'Hasat güncellendi' : 'Hasat kaydedildi');
@@ -575,6 +582,7 @@ function submitE() {
   const amount = parse($('#e-amount').value), desc = $('#e-desc').value.trim();
   if (!(amount > 0)) return fail('Tutarı girin.');
   const v = {date: $('#e-date').value || null, cat: $('#e-cat').value, desc, qty: $('#e-qty').value.trim(), unit: $('#e-unit').value.trim(), amount, updated: stamp()};
+  if (ui.edit && !S.expenses.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
   if (ui.edit) Object.assign(S.expenses.find(x => x.id === ui.edit.id), v);
   else S.expenses.push({id: uid(), season: S.active, created: stamp(), ...v});
   done(ui.edit ? 'Masraf güncellendi' : 'Masraf kaydedildi');
@@ -589,7 +597,7 @@ function ptag(x) {
 }
 function vTahsilat() {
   const t = totals(), ed = ui.edit && ui.edit.t === 'p' ? S.payments.find(x => x.id === ui.edit.id) : null;
-  const type = ed ? ed.type : ui.ptype, parties = [...new Set(S.payments.map(x => x.party).filter(Boolean))];
+  const type = ed ? (ui.ptypeId === ed.id ? ui.ptype : ed.type) : ui.ptype, parties = [...new Set(S.payments.map(x => x.party).filter(Boolean))];
   const list = [...t.p].sort(byDate);
   return ro() + hero('Tahsilat', 'Halciden gelen nakit ve çekler.') +
   `<div class="stats">${stat('Kalan alacak', TL(t.owed, 0), true, 'Net satış ' + TL(t.net, 0))}${stat('Alınan', TL(t.received, 0), false, 'Bekleyen çek ' + TL(t.pending, 0))}</div>
@@ -618,6 +626,7 @@ function submitP() {
   const status = type === 'cash' ? 'not_applicable' : $('#p-status').value;
   const v = {date: $('#p-date').value, type, party: $('#p-party').value.trim(), amount, due: type === 'cheque' ? $('#p-due').value || null : null, status,
     no: $('#p-no').value.trim(), bank: $('#p-bank').value.trim(), note: $('#p-note').value.trim(), updated: stamp()};
+  if (ui.edit && !S.payments.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
   if (ui.edit) { const x = S.payments.find(x => x.id === ui.edit.id); if (status === 'collected' && !x.collectedOn) v.collectedOn = today(); Object.assign(x, v); }
   else S.payments.push({id: uid(), season: S.active, created: stamp(), collectedOn: status === 'collected' || status === 'not_applicable' ? v.date : null, ...v});
   done(ui.edit ? 'Tahsilat güncellendi' : 'Tahsilat kaydedildi');
@@ -684,15 +693,16 @@ const KURAL = 'her satırın kg × fiyatı, brüt, oranı yazan her kesinti ve n
 const BASE = {HKSKOMISYONKDV: 'HKSKOMISYON', HKSDIGERKDV: 'HKSDIGERMASRAFLAR'};
 function checkInv(i, kind) {
   const P = [], g = Number(i.gross), bad = d => Math.abs(d) > .05, got = {};
-  i.lines.forEach(l => { const e = r2(Number(l.qty) * Number(l.price)); if (bad(Number(l.amount) - e)) P.push(`${esc(l.item)} satırı: ${num(Number(l.qty), 1)} kg × ${TL(Number(l.price))} = ${TL(e)} olmalı, faturada ${TL(Number(l.amount))} yazıyor`); });
-  const ls = r2(sum(i.lines, l => Number(l.amount))); if (bad(ls - g)) P.push(`Brüt ${TL(g)} yazıyor, satırların toplamı ${TL(ls)}`);
-  i.deductions.forEach(d => got[d.reason] = r2((got[d.reason] || 0) + Number(d.amount)));
-  i.deductions.forEach(d => {
+  (i.lines || []).forEach(l => { const e = r2(Number(l.qty) * Number(l.price)); if (bad(Number(l.amount) - e)) P.push(`${esc(l.item)} satırı: ${num(Number(l.qty), 1)} kg × ${TL(Number(l.price))} = ${TL(e)} olmalı, faturada ${TL(Number(l.amount))} yazıyor`); });
+  const ls = r2(sum(i.lines || [], l => Number(l.amount))); if (bad(ls - g)) P.push(`Brüt ${TL(g)} yazıyor, satırların toplamı ${TL(ls)}`);
+  const L = i.lines || [], DD = i.deductions || [];
+  DD.forEach(d => got[d.reason] = r2((got[d.reason] || 0) + Number(d.amount)));
+  DD.forEach(d => {
     const rt = Number(d.rate), base = BASE[d.reason] ? got[BASE[d.reason]] : g; if (!(rt > 0) || base == null) return;
     const e = r2(base * rt / 100), df = r2(Number(d.amount) - e);
     if (bad(df)) P.push(`${esc(DED[d.reason] || d.reason)} %${num(rt, 0)}: ${TL(e)} olmalı, ${TL(Number(d.amount))} kesilmiş · <b>${TL(Math.abs(df))} ${df > 0 ? 'fazla' : 'eksik'}</b>`);
   });
-  const pay = r2(g - sum(i.deductions, d => Number(d.amount))); if (bad(pay - Number(i.payable))) P.push(`Net ${TL(pay)} olmalı, faturada ${TL(Number(i.payable))} yazıyor`);
+  const pay = r2(g - sum(DD, d => Number(d.amount))); if (bad(pay - Number(i.payable))) P.push(`Net ${TL(pay)} olmalı, faturada ${TL(Number(i.payable))} yazıyor`);
   if (kind === 'ana' || kind === 'ayri') P.push(...usualDed(i, kind === 'ana' ? S.invoices : ayri));
   return P;
 }
@@ -714,7 +724,7 @@ function usualDed(i, list) {
   return P;
 }
 const chkList = (list, kind) => list.map(i => ({i, p: checkInv(i, kind)})).filter(x => x.p.length);
-const SEEN = () => S.settings.chkSeen || (S.settings.chkSeen = []);
+const SEEN = () => ST().chkSeen || (ST().chkSeen = []);
 const unseen = (list, kind) => chkList(list, kind).filter(x => !SEEN().includes(x.i.no));
 function chkCard(list, kind) {
   if (!list.length) return '';
@@ -724,7 +734,7 @@ function chkCard(list, kind) {
   ${bad.length ? `<ul class="list" style="margin-top:8px">${bad.map(x => `<li><button class="it" data-chk="${kind}:${esc(x.i.no)}">${dtile(x.i.date)}<div class="lm"><b style="color:var(--red)">${esc(x.i.no)}</b><span>${x.p.join('<br>')}</span></div></button><button class="sec" style="min-height:44px;font-size:14px" data-chkok="${esc(x.i.no)}">Tamam</button></li>`).join('')}</ul>` : ''}</section>`;
 }
 const fullBackup = () => JSON.stringify({...S, ayriFaturalar: ayriDb}, null, 1);
-function exportBackup() { S.settings.lastExport = today(); save('Telefona yedek alındı'); render(); const x = new Date(); deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json'); }
+function exportBackup() { ST().lastExport = today(); save('Telefona yedek alındı'); render(); const x = new Date(); deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json'); }
 /* ---------- Google Drive: her gün bir kopya "Sera Hasat Takip Yedekleri" klasörüne ---------- */
 const GD = 'Google Drive', GD_DIR = 'Sera Hasat Takip Yedekleri', FOLDER = 'application/vnd.google-apps.folder';
 let gdBusy = false;
@@ -738,34 +748,34 @@ function gdMsg(e) {
   return 'Drive\'a yedeklenemedi (' + (c || 'hata') + '); yarın yeniden denenecek';
 }
 async function gdFolder(mcp, fresh) {
-  if (!fresh && S.settings.driveFolder) return S.settings.driveFolder;
+  if (!fresh && ST().driveFolder) return ST().driveFolder;
   const q = "title = '" + GD_DIR + "' and mimeType = '" + FOLDER + "' and trashed = false and owner = 'me'";
   const f = (gdPay(await mcp.callTool(GD, 'search_files', {query: q, excludeContentSnippets: true}, {cache: false})).files || [])[0];
   const id = f ? f.id : gdPay(await mcp.callTool(GD, 'create_file', {title: GD_DIR, contentMimeType: FOLDER}, {cache: false})).id;
   if (!id) throw {code: 'klasör'};
-  S.settings.driveFolder = id; return id;
+  ST().driveFolder = id; return id;
 }
 async function driveBackup(manual) {
   if (DEMO || gdBusy || !CNT(S)) return;
-  if (!manual && ((db && !ready) || ST().ornek || S.settings.lastDrive === today())) return;
+  if (!manual && ((db && !ready) || ST().ornek || ST().lastDrive === today())) return;
   let mcp = null; if (hasClaude) try { mcp = await window.claude.use('mcp'); } catch (e) {}
   if (!mcp) { if (KOPRU()) return kopruDrive(manual); if (manual) toast('Drive yedeği için Gmail köprüsünü kur: Menü → Ayarlar → E-fatura'); return; }
   gdBusy = true; if (manual) toast('Drive\'a yedekleniyor…');
   const x = new Date(), name = `SeraHasatTakip-uygulama-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}-${pad(x.getHours())}${pad(x.getMinutes())}.json`;
   const up = async fresh => gdPay(await mcp.callTool(GD, 'create_file', {title: name, parentId: await gdFolder(mcp, fresh), textContent: fullBackup(), contentMimeType: 'application/json', disableConversionToGoogleType: true}, {cache: false}));
   try {
-    let f; try { f = await up(false); } catch (e) { if (!S.settings.driveFolder || /approval|consent|not_in_manifest|policy|reauth|not_connected|selection/.test(e && e.code || '')) throw e; f = await up(true); }
+    let f; try { f = await up(false); } catch (e) { if (!ST().driveFolder || /approval|consent|not_in_manifest|policy|reauth|not_connected|selection/.test(e && e.code || '')) throw e; f = await up(true); }
     if (!f || !f.id) throw {code: 'dosya oluşmadı'};
-    S.settings.lastDrive = today(); S.settings.driveFails = 0;
-    let xl = false; const lx = S.settings.lastDriveXl;
+    ST().lastDrive = today(); ST().driveFails = 0;
+    let xl = false; const lx = ST().lastDriveXl;
     if (manual || !lx || -dayDiff(lx) >= 7) {
       try { const b = new Uint8Array(await buildXlsx().arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
-        const xf = gdPay(await mcp.callTool(GD, 'create_file', {title: name.replace('-uygulama-', '-tablo-').replace(/\.json$/, '.xlsx'), parentId: S.settings.driveFolder, base64Content: btoa(bin), contentMimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', disableConversionToGoogleType: true}, {cache: false}));
-        if (xf && xf.id) { S.settings.lastDriveXl = today(); xl = true; } } catch (e) {}
+        const xf = gdPay(await mcp.callTool(GD, 'create_file', {title: name.replace('-uygulama-', '-tablo-').replace(/\.json$/, '.xlsx'), parentId: ST().driveFolder, base64Content: btoa(bin), contentMimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', disableConversionToGoogleType: true}, {cache: false}));
+        if (xf && xf.id) { ST().lastDriveXl = today(); xl = true; } } catch (e) {}
     }
     save('Google Drive\'a yedeklendi'); soft();
     toast('Google Drive\'a yedeklendi' + (xl ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
-  } catch (e) { S.settings.driveFails = (S.settings.driveFails || 0) + 1; if (manual) toast(gdMsg(e)); else status(gdMsg(e)); }
+  } catch (e) { ST().driveFails = (ST().driveFails || 0) + 1; if (manual) toast(gdMsg(e)); else status(gdMsg(e)); }
   gdBusy = false;
 }
 /* Claude olmadan: yedeği kişinin kendi Google hesabındaki köprüye gönderir, köprü Drive'a yazar */
@@ -773,7 +783,7 @@ async function kopruDrive(manual) {
   if (!manual && navigator.onLine === false) return;
   gdBusy = true; if (manual) toast('Drive\'a yedekleniyor…');
   const x = new Date(), ad = `SeraHasatTakip-uygulama-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}-${pad(x.getHours())}${pad(x.getMinutes())}.json`;
-  const lx = S.settings.lastDriveXl, body = {anahtar: ST().kopruAnahtar || '', islem: 'yedek', ad, json: fullBackup()};
+  const lx = ST().lastDriveXl, body = {anahtar: ST().kopruAnahtar || '', islem: 'yedek', ad, json: fullBackup()};
   if (manual || !lx || -dayDiff(lx) >= 7) {
     try { const b = new Uint8Array(await buildXlsx().arrayBuffer()); let bin = ''; for (let i = 0; i < b.length; i += 8192) bin += String.fromCharCode.apply(null, b.subarray(i, i + 8192));
       body.xlsx = btoa(bin); body.xlsxAd = ad.replace('-uygulama-', '-tablo-').replace(/\.json$/, '.xlsx'); } catch (e) {}
@@ -785,19 +795,19 @@ async function kopruDrive(manual) {
     let j; try { j = await r.json(); } catch (e) { throw 'eski'; }
     if (j && j.hata === 'anahtar') throw 'anahtar';
     if (!j || !j.tamam) throw 'eski';
-    S.settings.lastDrive = today(); S.settings.driveFails = 0; if (body.xlsx) S.settings.lastDriveXl = today();
+    ST().lastDrive = today(); ST().driveFails = 0; if (body.xlsx) ST().lastDriveXl = today();
     save('Google Drive\'a yedeklendi'); soft();
     if (manual) toast('Google Drive\'a yedeklendi' + (body.xlsx ? ' (Excel tablosuyla)' : '') + ': ' + GD_DIR);
   } catch (e) {
-    S.settings.driveFails = (S.settings.driveFails || 0) + 1;
+    ST().driveFails = (ST().driveFails || 0) + 1;
     m = e === 'anahtar' ? 'Drive yedeği alınamadı: köprü anahtarı tutmuyor' : e === 'eski' ? 'Drive yedeği için köprü kodunu güncelle: Ayarlar → Köprü kodunu kopyala, Google\'da yapıştırıp yeni sürüm olarak dağıt' : 'Drive yedeği alınamadı: internet bağlantısını kontrol et';
     if (manual) toast(m); else status(m);
   }
   gdBusy = false;
 }
 function bkBanner() {
-  const l = S.settings.lastExport, n = l ? -dayDiff(l) : null; let snz = 0; try { snz = Number(localStorage.getItem('seraTakip.bkSnooze')) || 0; } catch (e) {}
-  const gd = S.settings.lastDrive ? -dayDiff(S.settings.lastDrive) : null;
+  const l = ST().lastExport, n = l ? -dayDiff(l) : null; let snz = 0; try { snz = Number(localStorage.getItem('seraTakip.bkSnooze')) || 0; } catch (e) {}
+  const gd = ST().lastDrive ? -dayDiff(ST().lastDrive) : null;
   if (DEMO || !CNT(S) || ST().ornek || (n !== null && n < 7) || (gd !== null && gd < 7) || Date.now() < snz) return '';
   return `<div class="alert" style="display:flex;gap:10px;align-items:center;background:var(--g2);color:inherit"><div style="flex:1"><b style="display:block">Telefona da yedek al</b>${n === null ? (db ? 'Kayıtlar bulutta ve her gün otomatik yedekleniyor. Ek güvence için haftada bir telefona da bir kopya al.' : 'Kayıtlar sadece bu telefonda duruyor. Telefon değişir ya da bozulursa kaybolmasın diye haftada bir yedek al.') : 'Son telefon yedeği ' + n + ' gün önce alındı.'}</div><div style="display:flex;flex-direction:column;gap:6px"><button class="pri" style="min-height:40px;font-size:14px" data-act="export">Yedek al</button><button class="sec" style="min-height:36px;font-size:13px" data-act="snooze">Sonra</button></div></div>`;
 }
@@ -810,8 +820,8 @@ function invDlg(i, kind) {
   const P = checkInv(i, kind);
   const lr = (a, b) => `<tr><td>${a}</td><td class="r">${b}</td></tr>`;
   dialog(`<div class="card det"><h3>Fatura ${esc(i.no)}</h3><div class="inv" style="border:0"><p>${esc(i.seller)} · ${fd(i.date)}${i.time ? ' ' + esc(i.time.slice(0, 5)) : ''}</p><table>
-  ${i.lines.map(l => lr(esc(l.item) + '<br><small>' + esc(num(Number(l.qty), 1)) + ' kg × ' + TL(Number(l.price)) + (l.kunye ? ' · künye ' + esc(l.kunye) : '') + '</small>', TL(Number(l.amount)))).join('')}
-  ${lr('<b>Brüt</b>', '<b>' + TL(Number(i.gross)) + '</b>')}${i.deductions.map(d => lr(esc(DED[d.reason] || d.reason) + (d.rate ? ' %' + esc(num(Number(d.rate), 0)) : ''), '−' + TL(Number(d.amount)))).join('')}
+  ${(i.lines || []).map(l => lr(esc(l.item) + '<br><small>' + esc(num(Number(l.qty), 1)) + ' kg × ' + TL(Number(l.price)) + (l.kunye ? ' · künye ' + esc(l.kunye) : '') + '</small>', TL(Number(l.amount)))).join('')}
+  ${lr('<b>Brüt</b>', '<b>' + TL(Number(i.gross)) + '</b>')}${(i.deductions || []).map(d => lr(esc(DED[d.reason] || d.reason) + (d.rate ? ' %' + esc(num(Number(d.rate), 0)) : ''), '−' + TL(Number(d.amount)))).join('')}
   ${lr('<b>Net (ödenecek)</b>', '<b>' + TL(Number(i.payable)) + '</b>')}</table>
   <div class="${P.length ? 'alert' : ''}" style="margin-top:10px${P.length ? '' : ';color:var(--gt);font-weight:700'}">${P.length ? '<b>Kesinti farkı</b>' + P.join('<br>') : '✓ Kesintiler doğru'}</div>
   <p>${kind === 'ayri' ? 'Bu fatura hasat, tahsilat ve sezon hesaplarına katılmaz.' : 'Kontrol: ' + KURAL + '.'}</p></div><div class="dact"><button class="sec" data-close style="margin-left:auto">Kapat</button></div></div>`);
@@ -846,7 +856,7 @@ function vAyri() {
   <p class="note" style="margin:0 2px 12px">${esc(AYRI())} faturaları ve ödemeleri ayrı tutulur; hasat tablosuna, ${esc(HALCI())} tahsilatına ve sezon toplamlarına eklenmez.</p>
   ${tpayCard(tp)}
   ${chkCard(l, 'ayri')}
-  <section class="card"><div class="hd"><h3>Faturalar</h3><span>${l.length} fatura</span></div>${l.length ? `<ul class="list">${l.map(i => `<li><button class="it" data-tinv="${esc(i.no)}">${dtile(i.date)}<div class="lm"><b>${esc(num(sum(i.lines, x => x.qty), 1))} kg${i.lines.length > 1 ? ' · ' + i.lines.length + ' satır' : ' × ' + TL(Number(i.lines[0].price), 0)}</b><span>${esc([...new Set(i.lines.map(x => String(x.item || '').toLocaleLowerCase('tr-TR')))].join(', '))} · ${esc(i.no)}${checkInv(i, 'ayri').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div><div class="lv">${TL(Number(i.payable))}</div></button></li>`).join('')}</ul>` : `<p class="note">Henüz fatura yok. ${VKN('ayriVkn') ? 'Faturalar e-postaya geldikçe buraya kendiliğinden eklenir.' : 'Ayarlar\'a bu alıcının vergi numarasını yazarsan, uygulama Claude içinde açıldığında e-faturaları buraya kendiliğinden gelir.'}</p>`}</section>`;
+  <section class="card"><div class="hd"><h3>Faturalar</h3><span>${l.length} fatura</span></div>${l.length ? `<ul class="list">${l.map(i => `<li><button class="it" data-tinv="${esc(i.no)}">${dtile(i.date)}<div class="lm"><b>${esc(num(sum(i.lines, x => x.qty), 1))} kg${i.lines.length > 1 ? ' · ' + i.lines.length + ' satır' : i.lines.length ? ' × ' + TL(Number(i.lines[0].price), 0) : ''}</b><span>${esc([...new Set(i.lines.map(x => String(x.item || '').toLocaleLowerCase('tr-TR')))].join(', '))} · ${esc(i.no)}${checkInv(i, 'ayri').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div><div class="lv">${TL(Number(i.payable))}</div></button></li>`).join('')}</ul>` : `<p class="note">Henüz fatura yok. ${VKN('ayriVkn') ? 'Faturalar e-postaya geldikçe buraya kendiliğinden eklenir.' : 'Ayarlar\'a bu alıcının vergi numarasını yazarsan, uygulama Claude içinde açıldığında e-faturaları buraya kendiliğinden gelir.'}</p>`}</section>`;
 }
 
 /* ---------- Excel (.xlsx) dışa aktarma ---------- */
@@ -1079,12 +1089,12 @@ document.addEventListener('click', e => {
   if (b.dataset.gmail) { gmailCheck(true); return; }
   if (b.dataset.addinv) { const i = S.invoices.find(i => i.no === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
     i.left = i.left.filter(k => isUrun(i.lines[k]));
-    const sameAll = !i.links.length && i.lines.every(isUrun), net = sameAll ? Number(i.payable) : r2(i.left.reduce((t, k) => t + Number(i.lines[k].amount), 0) * Number(i.payable) / Number(i.gross));
+    const sameAll = !i.links.length && i.lines.every(isUrun), net = sameAll ? Number(i.payable) : payShare(i.left.reduce((t, k) => t + Number(i.lines[k].amount), 0), i);
     i.added = harvestFromLines(i, i.left, net); if (!sameAll) i.addedNetComputed = true; i.left = []; save('Fatura satırı tabloya eklendi'); render(); toast('Tabloya eklendi'); } return; }
   if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); ui.edit = {t, id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
   if (b.dataset.cat) { ui.cat = b.dataset.cat; render(); return; }
-  if (b.dataset.ptype) { if (ui.edit) S.payments.find(x => x.id === ui.edit.id).type = b.dataset.ptype; ui.ptype = b.dataset.ptype; keepForm(render); return; }
-  if (b.dataset.collect) { const x = S.payments.find(x => x.id === b.dataset.collect); const prev = {...x}; Object.assign(x, {status: 'collected', collectedOn: today(), updated: stamp()}); save('Çek tahsil edildi'); render(); toast('Çek tahsil edildi', () => { Object.assign(x, prev); save(); render(); }); return; }
+  if (b.dataset.ptype) { ui.ptype = b.dataset.ptype; ui.ptypeId = ui.edit ? ui.edit.id : null; keepForm(render); return; }
+  if (b.dataset.collect) { const x = S.payments.find(x => x.id === b.dataset.collect); if (!x) { render(); return; } const prev = {...x}; Object.assign(x, {status: 'collected', collectedOn: today(), updated: stamp()}); save('Çek tahsil edildi'); render(); toast('Çek tahsil edildi', () => { Object.assign(x, prev); save(); render(); }); return; }
   if (b.dataset.season) { S.active = b.dataset.season; ui.edit = null; save('Sezon değişti'); location.hash = 'hasat'; render(true); return; }
   const a = b.dataset.act;
   if (a === 'ayarlar') { ayarDlg(); return; }
@@ -1112,7 +1122,7 @@ function invDetail(x) {
   const lr = (a, b, c) => `<tr><td>${a}</td><td class="r">${b}</td></tr>`;
   return `<div class="inv"><h4>${i ? 'Fatura ' + esc(i.no) : 'Fatura satırları'}</h4>${i ? `<p>${esc(i.seller)} · ${fd(i.date)}${i.added ? ' · faturadan eklendi' : ' · elle girilen hasatla eşleşti'}</p>` : ''}
   <table>${(i ? i.lines : lines).map(l => lr(esc(l.item) + '<br><small>' + esc(num(Number(l.qty), 2)) + ' kg × ' + TL(Number(l.price)) + (isUrun(l) ? '' : ' · tabloya eklenmez') + '</small>', TL(Number(l.amount)))).join('')}
-  ${i && i.addedNetComputed ? '<tr><td colspan=2><small>Faturada başka ürün satırı da olduğu için net tutar, ' + esc((URUN() || 'ürün').toLocaleLowerCase('tr-TR')) + ' satırlarının payına göre hesaplandı.</small></td></tr>' : ''}${i ? lr('<b>Brüt</b>', '<b>' + TL(Number(i.gross)) + '</b>') + i.deductions.map(d => lr(esc(DED[d.reason] || d.reason) + (d.rate ? ' %' + esc(num(Number(d.rate), 0)) : ''), '−' + TL(Number(d.amount)))).join('') + lr('<b>Net (ödenecek)</b>', '<b>' + TL(Number(i.payable)) + '</b>') : ''}</table>
+  ${i && i.addedNetComputed ? '<tr><td colspan=2><small>Faturada başka ürün satırı da olduğu için net tutar, ' + esc((URUN() || 'ürün').toLocaleLowerCase('tr-TR')) + ' satırlarının payına göre hesaplandı.</small></td></tr>' : ''}${i ? lr('<b>Brüt</b>', '<b>' + TL(Number(i.gross)) + '</b>') + (i.deductions || []).map(d => lr(esc(DED[d.reason] || d.reason) + (d.rate ? ' %' + esc(num(Number(d.rate), 0)) : ''), '−' + TL(Number(d.amount)))).join('') + lr('<b>Net (ödenecek)</b>', '<b>' + TL(Number(i.payable)) + '</b>') : ''}</table>
   ${i && i.links && i.links.length > 1 || (i && i.links && i.links[0] && i.links[0].harvestIds.length > 1) ? '<p>Bu fatura birden fazla hasat gününü kapsıyor.</p>' : ''}</div>`;
 }
 function invCard() {
@@ -1192,8 +1202,8 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
     <button id="m-ay">Ayarlar<small>Ürün, halci, kesinti oranı, sera alanı, e-fatura · ${esc([URUN(), ST().halci ? HALCI() : '', '%' + num(ST().kesinti || 0, 1)].filter(Boolean).join(' · '))}</small></button>
     <button id="m-ab">Otomatik yedekler<small>${db ? 'Her gün buluta kendiliğinden alınır' : 'Her gün bu telefonda kendiliğinden alınır'} · geri dönmek için</small></button>
     <button id="m-tr">Silinen kayıtlar<small>${(S.trash || []).length} kayıt · geri getirilebilir</small></button>
-    ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${S.settings.lastDrive ? 'son ' + fd(S.settings.lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
-    <button id="m-bk">Telefona yedek al<small>Tüm sezonlar, tek dosya (.json) · ${S.settings.lastExport ? 'son ' + fd(S.settings.lastExport) : 'henüz alınmadı'}</small></button>
+    ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${ST().lastDrive ? 'son ' + fd(ST().lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
+    <button id="m-bk">Telefona yedek al<small>Tüm sezonlar, tek dosya (.json) · ${ST().lastExport ? 'son ' + fd(ST().lastExport) : 'henüz alınmadı'}</small></button>
     <button id="m-rs">Yedekten geri yükle<small>Bu telefondaki kayıtların yerine geçer</small></button>
     <button id="m-xl">Tümünü Excel'e aktar<small>Hasat, çekler, masraflar ve faturalar · .xlsx</small></button>
     <button data-x="h">Hasatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
@@ -1211,7 +1221,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
   const f = d.querySelector('#m-file');
   d.querySelector('#m-rs').onclick = () => f.click();
   f.onchange = async () => {
-    try { const data = JSON.parse(await f.files[0].text()); if (!data.seasons || !data.harvests) throw 0; ['expenses', 'payments', 'invoices', 'shipments'].forEach(k => { if (!Array.isArray(data[k])) data[k] = []; }); if (!data.settings) data.settings = {};
+    try { const data = JSON.parse(await f.files[0].text()); if (!Array.isArray(data.seasons) || !data.seasons.length || !Array.isArray(data.harvests)) throw 0; if (!data.seasons.some(x => x && x.id === data.active)) data.active = (data.seasons.filter(x => !x.closed).slice(-1)[0] || data.seasons[0]).id; ['expenses', 'payments', 'invoices', 'shipments'].forEach(k => { if (!Array.isArray(data[k])) data[k] = []; }); if (!data.settings) data.settings = {};
       confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => { await bkSave('onceki', S, 'Dosyadan yükleme öncesi'); const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : []; delete data.ayriFaturalar; S = data; if (!S.invoices) S.invoices = []; save('Yedek yüklendi'); if (db) { for (const t of tf) if (t && t.no && !ayri.some(i => i.no === t.no)) { try { await db.doc('ayri/' + t.no).set(t); } catch (e) {} } } else { S.ayriKayit = [...(S.ayriKayit || []), ...tf.filter(t => t && t.no && !(S.ayriKayit || []).some(i => i.no === t.no))]; save('Yedek yüklendi'); } d.remove(); render(true); toast('Yedek yüklendi'); });
     } catch (e) { toast('Bu dosya Sera Hasat Takip yedeği değil'); }
     f.value = '';
