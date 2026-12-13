@@ -122,14 +122,20 @@ Adres değişmez, uygulamada başka bir şey yapman gerekmez.
 
 | Uygulamada yazan | Ne yapmalısın |
 |---|---|
-| **Köprü anahtarı tutmuyor** | Kod eksik yapıştırılmış ya da eski kod kalmış. Uygulamada **Köprü kodunu kopyala**'ya yeniden bas. Google'daki kodu silip yenisini yapıştır, kaydet. Sonra aşağıdaki "Kodu değiştirdim" adımlarını yap. |
-| **Köprü cevap vermedi** | 3. adımda **Erişimi olan kullanıcılar: Herkes** seçilmemiş. Google'da **Dağıt → Yeni dağıtım** yap, bu sefer "Herkes"i seç, çıkan **yeni adresi** uygulamaya yapıştır. |
+| **Köprü anahtarı tutmuyor** | Köprüyü iki telefonda kullanıyorsan, kodu kopyaladığın telefonda **Ayarlar → Köprü anahtarı** kutusundaki anahtarı bu telefona da aynen yaz. Tek telefonsa kod eksik yapıştırılmış ya da eski kod kalmış olabilir. Uygulamada **Köprü kodunu kopyala**'ya yeniden bas. Google'daki kodu silip yenisini yapıştır, kaydet. Sonra aşağıdaki "Kodu değiştirdim" adımlarını yap. |
+| **Köprü beklenen cevabı vermedi** | 3. adımda **Erişimi olan kullanıcılar: Herkes** seçilmemiş. Google'da **Dağıt → Yeni dağıtım** yap, bu sefer "Herkes"i seç, çıkan **yeni adresi** uygulamaya yapıştır. |
 | **Drive yedeği için köprü kodunu güncelle** | Google'daki kod eski. Yukarıdaki "Drive yedeği için kodu güncelle" adımlarını yap. |
 | **Gmail köprüsüne ulaşılamadı** | İnternetin var mı bak. Uygulamadaki adresin tamamı yapıştırılmış mı, sonu `/exec` ile bitiyor mu kontrol et. |
 | **Gmail kontrol edildi · yeni fatura yok** ama fatura gelmişti | **Ayarlar**'da halcinin vergi numarası doğru mu bak. "Faturayı gönderen e-posta adresi" ya da "Konuda geçen kelime" yazdıysan bunlar doğru mu bak. Fatura 14 günden eskiyse "Kaç gün geriye" kutusuna daha büyük bir sayı yaz. |
 
 **Kodu değiştirdim, Google'da nasıl güncellerim?**
 Google'da **Dağıt → Dağıtımları yönet**'e gir. Kalem simgesine bas. **Sürüm** kısmında **Yeni sürüm**'ü seç, **Dağıt** de. Böylece adres değişmez, uygulamada bir şey yapman gerekmez.
+
+**Köprü kodunun yeni sürümü var, güncellemem gerekir mi?**
+Hayır. Kurduğun köprü olduğu gibi çalışmaya devam eder, uygulama güncellense de silinmez. Yeni kod yalnızca şunu ekler: Gmail'de son günlerde 50'den fazla XML'li e-posta varsa hepsini okur (eski kod en yeni 50 e-postaya bakar). İstersen **Köprü kodunu kopyala**'ya basıp yukarıdaki "Kodu değiştirdim" adımlarıyla güncelleyebilirsin. Anahtar aynı kalır, adres değişmez.
+
+**Köprüyü iki telefonda kullanabilir miyim?**
+Evet. İkinci telefonda Ayarlar'a aynı köprü adresini ve **Köprü anahtarı**'nı aynen yaz. İkinci telefonda **Köprü kodunu kopyala**'ya basıp Google'a yapıştırma; yoksa ilk telefonun anahtarı tutmaz.
 
 **Köprüyü kapatmak istiyorum.**
 script.google.com'a gir, **Sera köprü** projesini sil. Uygulamada **Ayarlar → Gmail köprüsü adresi** kutusunu boşalt, kaydet.

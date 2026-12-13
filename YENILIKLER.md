@@ -1,5 +1,21 @@
 # Yenilikler
 
+## Aralık 2026 · Eski sezon, çekler, kasalar ve köprü için düzeltmeler
+
+- Uygulama artık kapattığın eski sezonda açılmıyor; açılınca güncel sezona geçiyor. Eski sezona bakarken yeni kayıt girersen önce "Bu eski sezona eklensin mi?" diye soruyor.
+- Eski sezonda alınmış, vadesi yaklaşan çeklerin uyarısı yeni sezona geçince kaybolmuyor. Çekin hangi sezondan olduğu da yazıyor.
+- Bir fatura birden çok hasat gününe bağlandıysa faturanın gerçek neti o hasatlara paylaştırılıyor.
+- "Geri al"a basarken başka telefondan güncelleme gelse bile silinen kayıt geri geliyor, kaybolmuyor.
+- Uygulama hangi kasanın hangi faturaya ait olduğundan emin değilse artık kendisi bağlamıyor. Kasanın yanında **Faturaya bağla** çıkıyor, faturayı sen seçiyorsun.
+- Faturalı bir hasadı silersen, silinen kayıtlar listesi dolsa bile o hasat faturadan yeniden eklenmiyor.
+- Eski bir yedek dosyasını yükledikten sonra Drive yedeği durmuyor.
+- İki telefonda aynı ayar farklı değiştirildiyse uygulama hangisinin kalacağını soruyor; yedek tarihleri gibi uygulamanın kendi tuttuğu bilgiler kendiliğinden birleşiyor.
+- Silinen kaydı geri getirirken kayıt yapılamazsa ekranda da geri getirilmiş görünmüyor.
+- Vergi numarası olmayan eski faturalarla, aynı numaralı başka bir firmanın faturası karışmıyor. İkinci alıcının faturası halcinin faturasıyla da karışmıyor.
+- Uygulama günlerce açık kalsa bile her gün yedek alınıyor.
+- **Gmail köprüsü:** Kurduğun köprü olduğu gibi çalışıyor, güncellemeyle silinmiyor, adresi ve anahtarı değişmiyor. Ayarlar'da artık **Köprü anahtarı** görünüyor; köprüyü ikinci telefonda kullanmak için anahtarı oraya da yazabilirsin. Kutuyu boş bırakırsan anahtar silinmiyor. Yeni köprü kodu son günlerde 50'den fazla e-posta olsa da hepsini okuyor. Kodu güncellemek zorunda değilsin.
+- Claude içinde açılan uygulamada iki cihaz aynı anda kaydederse ikisinin kaydı da kalıyor.
+
 ## Aralık 2026 · İki telefonda aynı kayıt değişirse sadece o kayıt soruluyor
 
 - Aynı kaydı iki telefonda farklı değiştirirsen uygulama artık sadece o kaydı soruyor: "Bu telefondaki" mi, "Buluttaki" mi kalsın. Diğer bütün kayıtlar, bu arada girdiklerin dahil, kendiliğinden birleşiyor ve kaybolmuyor.

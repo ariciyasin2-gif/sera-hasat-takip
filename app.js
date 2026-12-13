@@ -67,6 +67,13 @@ let seenRaw = raw ?? JSON.stringify(S);
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
 const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque'};
+/* Uygulama kapalı bir sezonda açılmasın: açılışta (ve ilk bulut yüklemesinde) güncel sezona geçilir. Kayıtlara dokunulmaz. */
+function toOpenSeason(x) {
+  const cur = (x.seasons || []).find(s => s.id === x.active), open = (x.seasons || []).filter(s => !s.closed).slice(-1)[0];
+  if (cur && cur.closed && open) { x.active = open.id; return true; }
+  return false;
+}
+toOpenSeason(S);
 
 if (!S.invoices) S.invoices = [];
 /* ---------- Ayarlar: her kullanıcı kendi ürününü, halcisini ve alıcısını yazar ---------- */
@@ -255,6 +262,8 @@ function invoiceMergeKey(rows) {
     return u ? JSON.stringify(['uuid',String(x.vkn || '').trim(),u]) : pair(x);
   };
 }
+const later = (a, b) => (a && b ? (String(a) > String(b) ? a : b) : a || b) ?? undefined;
+const SAUTO = {lastDrive: later, lastDriveXl: later, lastExport: later, kurulum: later, driveFails: (a, b) => b ?? a, driveFolder: (a, b) => b || a};
 /* base: iki cihazın en son ortak gördüğü bulut hali. Aynı kayıt iki yerde farklı değiştiyse birleştirilmez, çakışma sayılır. */
 /* pick: çakışan kayıt için kullanıcının seçimi ({'harvests:id': 'mine' | 'theirs'}). Seçilmeyen çakışma clash listesine girer. */
 function merge3(base, mine, theirs, pick = {}, tabs = false) {
@@ -312,8 +321,12 @@ function merge3(base, mine, theirs, pick = {}, tabs = false) {
     if (canonical(sm[k]) === canonical(sb[k])) continue;
     if (k === 'chkSeen') { so[k] = [...new Set([...(st[k] || []), ...(sm[k] || [])])]; continue; }
     const id = 'settings:' + k;
-    if (canonical(st[k]) === canonical(sb[k]) || (tabs && pick[id] === 'mine')) { if (k in sm) so[k] = sm[k]; else delete so[k]; }
-    else if (tabs && canonical(st[k]) !== canonical(sm[k]) && pick[id] !== 'theirs') clash.push({id,c:'settings',mine:sm[k],theirs:st[k]});
+    if (canonical(st[k]) === canonical(sb[k]) || pick[id] === 'mine') { if (k in sm) so[k] = sm[k]; else delete so[k]; }
+    else if (canonical(st[k]) !== canonical(sm[k])) {
+      /* Uygulamanın kendi tuttuğu tarih/sayaç ayarları kendiliğinden birleşir; kullanıcının ayarı iki cihazda farklı değiştiyse sorulur */
+      if (SAUTO[k]) { const v = SAUTO[k](sm[k], st[k]); if (v === undefined) delete so[k]; else so[k] = v; }
+      else if (pick[id] !== 'theirs') clash.push({id,c:'settings',mine:sm[k],theirs:st[k]});
+    }
   }
   for (const k of Object.keys(mine)) if (!RCOLS.includes(k) && k !== 'settings' && canonical(mine[k]) !== canonical(base[k]) && canonical(theirs[k]) === canonical(base[k])) out[k] = JSON.parse(JSON.stringify(mine[k]));
   if (!(out.seasons || []).some(x => x.id === out.active)) out.active = theirs.active;
@@ -372,6 +385,7 @@ function acceptCloud(data, dropOk) {
   status('Tüm kayıtlar güncel · ' + hm());
   if (!ready) {
     ready = true;
+    if (toOpenSeason(S)) { markPending(); cache(); push(); soft(); }
     importInbox(); gmailCheck();
     setTimeout(autoBackup, 3000);
     setTimeout(() => driveBackup(false), 6000);
@@ -379,8 +393,11 @@ function acceptCloud(data, dropOk) {
   return true;
 }
 let clashes = [];
-const CDESC = {harvests: 'Hasat', expenses: 'Masraf', payments: 'Tahsilat', invoices: 'Fatura', shipments: 'Giden kasa', tpay: 'Diğer alıcı ödemesi', seasons: 'Sezon', ayriKayit: 'Diğer alıcı faturası'};
-function recDesc(c, x) {
+const CDESC = {settings: 'Ayar', harvests: 'Hasat', expenses: 'Masraf', payments: 'Tahsilat', invoices: 'Fatura', shipments: 'Giden kasa', tpay: 'Diğer alıcı ödemesi', seasons: 'Sezon', ayriKayit: 'Diğer alıcı faturası'};
+const SNAME = {ad: 'Ad', urun: 'Ürün', halci: 'Halci', kesinti: 'Kesinti oranı', donum: 'Sera alanı', area: 'Sera / bölüm', halciVkn: 'Halcinin vergi no', ayri: 'İkinci alıcı', ayriVkn: 'İkinci alıcının vergi no', gmailFrom: 'Gönderen e-posta', gmailKonu: 'Konu kelimesi', gmailGun: 'Gün sayısı', kopru: 'Köprü adresi', kopruAnahtar: 'Köprü anahtarı'};
+function recDesc(c, x, id) {
+  if (c === 'settings') { const k = String(id || '').slice(9), gizli = /anahtar|kopru|vkn/i.test(k);
+    return (SNAME[k] || k) + ': ' + (x == null || x === '' ? 'boş' : gizli ? '…' + String(x).slice(-4) : typeof x === 'object' ? 'değişti' : String(x)); }
   if (!x) return 'Silinmiş';
   if (c === 'harvests') return fd(x.date) + ' · ' + num(x.kg, 0) + ' kg' + (x.price ? ' × ' + TL(x.price) : '') + ' · ' + TL(x.net);
   if (c === 'expenses') return fd(x.date) + ' · ' + (x.desc || x.cat || '') + ' · ' + TL(x.amount, 0);
@@ -427,8 +444,8 @@ function conflictDlg() {
   const whole = clashes.some(x => x.whole);
   const remote = lastCloud, local = canonical(S), pick = {};
   const rows = clashes.map((x, i) => `<li style="display:block"><b>${esc(CDESC[x.c] || x.c)}</b><div class="seg" style="margin-top:6px">
-    <button type="button" data-pk="${i}" data-v="mine" style="min-height:56px;line-height:1.25">Bu telefondaki<br><small>${esc(recDesc(x.c, x.mine))}</small></button>
-    <button type="button" data-pk="${i}" data-v="theirs" style="min-height:56px;line-height:1.25">Buluttaki<br><small>${esc(recDesc(x.c, x.theirs))}</small></button></div></li>`).join('');
+    <button type="button" data-pk="${i}" data-v="mine" style="min-height:56px;line-height:1.25">Bu telefondaki<br><small>${esc(recDesc(x.c, x.mine, x.id))}</small></button>
+    <button type="button" data-pk="${i}" data-v="theirs" style="min-height:56px;line-height:1.25">Buluttaki<br><small>${esc(recDesc(x.c, x.theirs, x.id))}</small></button></div></li>`).join('');
   dialog(`<h3>Kayıtlar farklı</h3>${!whole && clashes.length
     ? `<p class="note" style="font-size:15px">Aşağıdaki ${clashes.length > 1 ? clashes.length + ' kayıt' : 'kayıt'} iki cihazda farklı değiştirildi. Her biri için hangisinin kalacağını seç. Diğer bütün kayıtlar, iki cihazda girilen yeniler dahil, kendiliğinden birleşir. Önce iki taraf da yedeklenir.</p><ul class="list">${rows}</ul><div class="btns"><button class="pri" id="cfApply" disabled>Seçimleri uygula</button></div>`
     : `<p class="note" style="font-size:15px">Bu telefondaki değişiklikler buluta gönderilmedi ve kayıt kayıt karşılaştırılamıyor. Hangi kopyanın kalacağını seç; diğeri önce yedeklenir, istersen ona geri dönebilirsin.</p>`}
@@ -449,6 +466,28 @@ function conflictDlg() {
   });
 }
 let refreshAfterWrite = null;
+/* Claude bulutunda işlem yok: iki cihaz aynı anda yazmasın diye kısa bir kilit (acquire) alınır.
+   Kilit başka cihazdaysa BUSY döner ve biraz sonra yeniden denenir. Kilit desteklenmiyorsa yine okuyup karşılaştırarak yazılır. */
+const BUSY = {busy: true};
+let devId = null;
+function holder() {
+  if (devId) return devId;
+  try { devId = localStorage.getItem(KEY + '.cihaz'); } catch (e) {}
+  if (!devId) { devId = uid(); try { localStorage.setItem(KEY + '.cihaz', devId); } catch (e) {} }
+  return devId;
+}
+async function leased(fn) {
+  const lock = db.doc('meta/yazma');
+  if (typeof lock.acquire === 'function') {
+    let l = null;
+    try { l = await lock.acquire({holder: holder(), ttlMs: 6000}); } catch (e) { l = null; }
+    if (l && l.acquired === false) return BUSY;
+  }
+  let staged = null;
+  const out = await fn({get: r => r.get(), set: (r, v) => { staged = [r, v]; }});
+  if (staged) await staged[0].set(staged[1]);
+  return out;
+}
 async function push() {
   if (conflict) return showConflict();
   if (!db || !ready) return;
@@ -465,11 +504,13 @@ async function push() {
         status('Birden çok kayıt eksildi ama güvenlik yedeği alınamadı; buluta gönderilmedi. Kayıtlar bu cihazda duruyor.'); return;
       }
       // İşlem yeniden çalıştırılabilir. Onay gelene kadar cihaz verisini değiştirme.
-      if (typeof db.runTransaction !== 'function') {
+      /* İşlem (transaction) olmayan bulutta (Claude): kısa süreli yazma kilidi alınır, bulut okunur, değişmemişse yazılır */
+      const tx = typeof db.runTransaction === 'function' ? fn => db.runTransaction(fn) : typeof ref.get === 'function' ? leased : null;
+      if (!tx) {
         status('Kayıt bu cihazda. Bulut güvenli eşzamanlı yazmayı desteklemediği için eşitleme bekliyor.');
         return;
       }
-      const remote = await db.runTransaction(async tx => {
+      const remote = await tx(async tx => {
         const snap = await tx.get(ref);
         if (!snap.exists) {
           if (base) throw new Error('Bulut kaydı bulunamadı');
@@ -483,6 +524,7 @@ async function push() {
         tx.set(ref, c);
         return null;
       });
+      if (remote === BUSY) { status('Diğer cihaz kaydediyor; birazdan yeniden denenecek · kayıtlar bu cihazda'); setTimeout(push, 2000 + Math.random() * 3000); return; }
       if (remote) {
         if (bridgeChanged(S, remote)) { ready = false; status(bridgeWarning); return; }
         lastCloud = remote;
@@ -536,6 +578,7 @@ function preserveBridge(previous, incoming) {
 async function restoreState(data, why, msg) {
   if (!validState(data)) { toast('Yedek geçersiz. Kayıtlar değiştirilmedi.'); return false; }
   const next = JSON.parse(JSON.stringify(data));
+  delete next.ayriEksik; delete next.ayriFaturalar;
   preserveBridge(S, next);
   if (bridgeChanged(S, next)) { toast(bridgeWarning); return false; }
   const before = S, snapshot = JSON.stringify(before);
@@ -596,7 +639,43 @@ const shipsOf = inv => (inv.ship || []).map(id => SH().find(s => s.id === id)).f
 function attachShips(inv, to, hd) {
   const near = d => !hd || !hd.length || hd.some(x => Math.abs(days(d, x)) <= 1);
   const w = SH().filter(s => s.to === to && !s.no && !closedS(s.season) && s.date && !(s.skip || []).includes(inv.no) && days(inv.date, s.date) >= 1 && days(inv.date, s.date) <= 7 && near(s.date)).sort((a, b) => a.date.localeCompare(b.date));
-  w.forEach(s => { s.no = inv.no; s.matched = stamp(); }); return w.map(s => s.id);
+  const pick = shipPick(inv, w, hd);
+  pick.forEach(s => { s.no = inv.no; s.matched = stamp(); }); return pick.map(s => s.id);
+}
+/* Kasa ancak emin olunca kendiliğinden bağlanır: faturadaki "Toplam Kap" tek bir kasa grubuna denk geliyorsa,
+   bekleyen tek kasa varsa ya da her kasa faturadaki ayrı bir hasat gününe denk geliyorsa. Emin değilse bağlanmaz;
+   kasa "Fatura bekleniyor"da kalır ve "Faturaya bağla" ile elle seçilir. */
+function shipPick(inv, w, hd) {
+  if (!w.length) return [];
+  const kap = KAP(inv);
+  if (kap > 0) {
+    const hits = [];
+    const go = (st, acc, t) => { if (hits.length > 1 || t > kap) return; if (acc.length && Math.abs(t - kap) < 1e-6) { hits.push(acc.slice()); return; } if (acc.length >= 4) return;
+      for (let i = st; i < w.length; i++) { acc.push(w[i]); go(i + 1, acc, t + Number(w[i].kasa)); acc.pop(); } };
+    go(0, [], 0);
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return [];
+  }
+  if (w.length === 1) return w;
+  if (hd && hd.length && w.length <= new Set(hd).size) return w;
+  return [];
+}
+const shipInvs = s => (s.to === 'ana' ? S.invoices.filter(i => i.lines.some(isUrun)) : ayri).filter(i => i.date && i.no && !(s.skip || []).includes(i.no) && days(i.date, s.date) >= 0 && days(i.date, s.date) <= 10).sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no));
+function linkShip(id, no) {
+  const s = SH().find(x => x.id === id); if (!s || s.no) return;
+  s.no = no; s.matched = stamp();
+  if (s.to === 'ana') { const inv = S.invoices.find(i => i.no === no);
+    if (inv) { inv.ship = [...new Set([...(inv.ship || []), id])];
+      const ids = [...(inv.links || []).flatMap(L => L.harvestIds), ...(inv.added ? [inv.added] : [])];
+      if (ids.length === 1) { const h = S.harvests.find(x => x.id === ids[0]); if (h && (!h.kasa || h.kasaFrom === 'ship')) { h.kasa = shipsOf(inv).reduce((t, x) => t + Number(x.kasa), 0); h.kasaFrom = 'ship'; h.updated = stamp(); } } } }
+  const saved = save('Giden kasa faturaya bağlandı'); render(); if (saved) toast(num(s.kasa, 0) + ' kasa ' + no + ' faturasına bağlandı');
+}
+function shipLinkDlg(id) {
+  const s = SH().find(x => x.id === id); if (!s) return;
+  const l = shipInvs(s);
+  dialog(`<h3>Hangi faturanın kasası?</h3><p class="note" style="font-size:15px">${fd(s.date)} · ${num(s.kasa, 0)} kasa. Uygulama emin olamadığı için kendisi bağlamadı.</p>
+  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KAP(i) ? ' · ' + num(KAP(i), 0) + ' kap' : ''} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(i.no)}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
+  <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-pickinv]').forEach(b => b.onclick = () => { d.remove(); linkShip(id, b.dataset.pickinv); }));
 }
 function matchAyriShips() {
   const used = new Set(SH().filter(s => s.no).map(s => s.no)); let n = 0;
@@ -627,7 +706,7 @@ function importInvoice(raw) {
   S.invoices.push(inv); return true;
 }
 function restoreMissing() {
-  const has = new Set(S.harvests.map(h => h.id)), del = new Set((S.trash || []).filter(x => x && x.t === 'h' && x.item).map(x => x.item.id)); let n = 0;
+  const has = new Set(S.harvests.map(h => h.id)), del = new Set([...(S.trash || []).filter(x => x && x.t === 'h' && x.item).map(x => x.item.id), ...S.invoices.flatMap(i => i.deleted || [])]); let n = 0;
   const share = (inv, idx) => inv.lines.every(isUrun) && idx.length === inv.lines.length ? Number(inv.payable) : payShare(idx.reduce((t, k) => t + Number(inv.lines[k].amount), 0), inv);
   S.invoices.forEach(inv => {
     (inv.links || []).forEach(L => {
@@ -640,10 +719,23 @@ function restoreMissing() {
     }
   });
   let f = 0; S.invoices.forEach(inv => { if ((inv.ship || []).length) { const k = inv.ship.filter(id => { const x = SH().find(s => s.id === id); return x && x.no === inv.no; }); if (k.length !== inv.ship.length) { inv.ship = k; f++; } } });
-  S.invoices.forEach(inv => { if (!inv.lines.every(isUrun)) return; /* faturanın neti, tek hasata bağlıysa o hasata yazılır */
-    const ids = (inv.links || []).flatMap(L => L.harvestIds); if (ids.length !== 1) return;
-    const h = S.harvests.find(x => x.id === ids[0]), kg = sum(inv.lines, l => Number(l.qty));
-    if (h && !closedS(h.season) && Math.abs(Number(h.kg) - kg) < 1e-6 && Math.abs(Number(h.net) - Number(inv.payable)) > .005 && !h.netFrom) { h.netOld = h.net; h.net = Number(inv.payable); if ('netTotal' in h) h.netTotal = h.net; h.netFrom = 'fatura'; h.updated = stamp(); f++; } });
+  /* Faturanın gerçek neti, bağlı olduğu elle girilmiş hasatlara yazılır. Fatura birden çok hasada bağlıysa
+     net, hasatların brüt tutarı oranında paylaştırılır (kuruş farkı sonuncuya). Elle değişmiş ya da kapalı sezondaki hasada dokunulmaz. */
+  S.invoices.forEach(inv => {
+    const ls = [...new Set((inv.links || []).map(L => L.line))].filter(k => isUrun(inv.lines[k])); if (!ls.length) return;
+    const ids = [...new Set((inv.links || []).filter(L => ls.includes(L.line)).flatMap(L => L.harvestIds))];
+    const hs = ids.map(id => S.harvests.find(x => x.id === id));
+    if (!hs.length || hs.some(h => !h || h.netFrom || closedS(h.season))) return;
+    if (Math.abs(sum(hs, h => h.kg) - sum(ls, k => Number(inv.lines[k].qty))) > 1e-6) return;
+    const whole = inv.lines.every(isUrun) && ls.length === inv.lines.length;
+    const total = whole ? Number(inv.payable) : payShare(sum(ls, k => Number(inv.lines[k].amount)), inv);
+    if (!(total > 0) || Math.abs(sum(hs, h => Number(h.net)) - total) <= .005) return;
+    const w = h => Number(h.kg) * (Number(h.price) || 0) || Number(h.kg), W = sum(hs, w); if (!(W > 0)) return;
+    let left = total;
+    const nets = hs.map((h, k) => { const v = k === hs.length - 1 ? r2(left) : r2(total * w(h) / W); left -= v; return v; });
+    hs.forEach((h, k) => { if (Math.abs(Number(h.net) - nets[k]) <= .005) return;
+      h.netOld = h.net; h.net = nets[k]; if ('netTotal' in h) h.netTotal = h.net; h.netFrom = 'fatura'; h.updated = stamp(); f++; });
+  });
   S.harvests.forEach(h => { if ((h.season === S.active || !h.season) && !closedS(h.season)) { if (!(Number(h.donum) > 0) && DON() > 0) { h.donum = DON(); f++; } if (!h.area && AREA()) { h.area = AREA(); f++; } } });
   if (n) { const saved = save(n + ' faturalı hasat yeniden eklendi'); soft(); if (saved) toast(n + ' hasat satırı faturadan yeniden eklendi'); }
   else if (f) { save('Kayıtlar faturaya göre güncellendi'); soft(); }
@@ -724,9 +816,12 @@ function sameInv(a, b) {
   if (va && vb && va !== vb) return false;
   const ua = String(a.uuid ?? '').trim().toLowerCase(), ub = String(b.uuid ?? '').trim().toLowerCase();
   if (ua && ub) return ua === ub;
+  /* Vergi numarası olmayan eski kayıtta numara aynı olsa bile tarih farklıysa başka faturadır */
+  if ((!va || !vb) && a.date && b.date && String(a.date) !== String(b.date)) return false;
   return String(a.no).trim() === String(b.no).trim();
 }
-const known = x => S.invoices.some(i => sameInv(i, x)) || inbox.some(i => sameInv(i, x)) || ayri.some(i => sameInv(i, x));
+/* Fatura yalnızca kendi listesinde aranır: halci faturası diğer alıcının aynı numaralı faturasını "zaten var" saymaz, tersi de */
+const known = (x, col) => col === 'ayri' ? ayri.some(i => sameInv(i, x)) : col ? S.invoices.some(i => sameInv(i, x)) || inbox.some(i => sameInv(i, x)) : S.invoices.some(i => sameInv(i, x)) || inbox.some(i => sameInv(i, x)) || ayri.some(i => sameInv(i, x));
 function gmMsg(e) {
   const c = e && e.code;
   if (c === 'needs_reauth') return 'Gmail bağlantısı yenilenmeli: claude.ai → Ayarlar → Bağlayıcılar';
@@ -753,16 +848,21 @@ function doGet(e) {
   if (p.anahtar !== ANAHTAR) return cevap({hata: 'anahtar'});
   const q = p.q || 'has:attachment filename:xml newer_than:14d';
   const atla = (p.atla || '').split(',').filter(String), out = [];
-  GmailApp.search(q, 0, 50).forEach(function (t) {
-    t.getMessages().forEach(function (m) {
-      m.getAttachments().forEach(function (a) {
-        const ad = a.getName() || '';
-        if (!/\\.xml$/i.test(ad) || atla.indexOf(ad.replace(/\\.xml$/i, '')) >= 0) return;
-        out.push({id: m.getId(), ad: ad, xml: a.getDataAsString('UTF-8')});
+  // 50'şer konu okunur, en çok 500 konu: çok e-posta olsa da eski faturalar atlanmaz.
+  for (let bas = 0; bas < 500; bas += 50) {
+    const konular = GmailApp.search(q, bas, 50);
+    konular.forEach(function (t) {
+      t.getMessages().forEach(function (m) {
+        m.getAttachments().forEach(function (a) {
+          const ad = a.getName() || '';
+          if (!/\\.xml$/i.test(ad) || atla.indexOf(ad.replace(/\\.xml$/i, '')) >= 0) return;
+          out.push({id: m.getId(), ad: ad, xml: a.getDataAsString('UTF-8')});
+        });
       });
     });
-  });
-  return cevap({faturalar: out});
+    if (konular.length < 50) break;
+  }
+  return cevap({faturalar: out, surum: 2});
 }
 
 function doPost(e) {
@@ -774,7 +874,7 @@ function doPost(e) {
   k.createFile(ad(p.ad), p.json, 'application/json');
   let excel = null;
   if (p.xlsx) { try { k.createFile(Utilities.newBlob(Utilities.base64Decode(p.xlsx), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ad(p.xlsxAd))); excel = true; } catch (x) { excel = false; } }
-  return cevap({tamam: true, excel: excel, klasor: k.getUrl()});
+  return cevap({tamam: true, excel: excel, klasor: k.getUrl(), surum: 2});
 }
 
 function cevap(o) {
@@ -808,19 +908,19 @@ async function kopruCheck(manual) {
     if (j && j.hata === 'anahtar') throw {k: 'anahtar'};
     for (const f of (j && j.faturalar) || []) {
       const x = String(f && f.xml || ''), raw = ublParse(x.slice(Math.max(0, x.indexOf('<'))));
-      if (!raw || !raw.no || !Array.isArray(raw.lines) || known(raw)) continue;
-      const col = hv && raw.vkn === hv ? 'ana' : av && raw.vkn === av ? 'ayri' : null; if (!col) continue;
+      if (!raw || !raw.no || !Array.isArray(raw.lines)) continue;
+      const col = hv && raw.vkn === hv ? 'ana' : av && raw.vkn === av ? 'ayri' : null; if (!col || known(raw, col)) continue;
       raw.messageId = f.id; raw.source = 'gmail-kopru';
       if (col === 'ana') { try { if (importInvoice(raw)) added++; } catch (e) {} }
       else { (S.ayriKayit || (S.ayriKayit = [])).push(raw); ayriSet(); tAdded++; }
     }
     if (added || tAdded) { if (!save((added + tAdded) + ' fatura Gmail\'den alındı')) { gm.busy = false; gm.state = 'Faturalar kaydedilemedi'; soft(); return; } toast((added + tAdded) + ' yeni fatura eklendi'); }
-    if (added) restoreMissing(); if (tAdded) matchAyriShips();
+    restoreMissing(); if (tAdded) matchAyriShips();
     mem.last = Date.now(); gmSave(mem); gm.at = mem.last;
     gm.state = (tAdded ? tAdded + ' ' + AYRI() + ' faturası ayrı sayfaya alındı · ' : '') + (added ? added + ' yeni fatura Gmail\'den alındı' : 'Gmail kontrol edildi · yeni fatura yok');
   } catch (e) {
     const k = e && e.k;
-    gm.state = k === 'anahtar' ? 'Köprü anahtarı tutmuyor; Ayarlar\'dan kodu yeniden kopyalayıp yapıştır' : k === 'izin' ? 'Köprü cevap vermedi; dağıtımda "Erişimi olanlar: Herkes" seçili mi bak' : 'Gmail köprüsüne ulaşılamadı; internet bağlantısını ve adresi kontrol et';
+    gm.state = k === 'anahtar' ? 'Köprü anahtarı tutmuyor. Köprü kodu başka bir telefondan kopyalandıysa o telefonda Ayarlar → Köprü anahtarı\'ndaki anahtarı bu telefona da yaz' : k === 'izin' ? 'Köprü beklenen cevabı vermedi. Dağıtımda "Erişimi olanlar: Herkes" seçili olmalı; kodu değiştirdiysen Dağıt → Dağıtımları yönet → yeni sürüm yap' : 'Gmail köprüsüne ulaşılamadı; internet bağlantısını ve köprü adresini kontrol et';
   }
   gm.busy = false; soft();
 }
@@ -853,8 +953,8 @@ async function gmailCheck(manual) {
         /* Boş ya da okunamayan yanıt işlenmiş sayılmaz; sonraki kontrollerde yeniden denenir (en çok 10 kez) */
         if (!rw || (t.nos.length && !xmls.length)) { t.fail = (t.fail || 0) + 1; if (t.fail >= 10) t.done = true; continue; }
         for (const xml of xmls) {
-          const raw = ublParse(xml); if (!raw || !raw.no || known(raw)) continue;
-          const col = hv && raw.vkn === hv ? 'inbox' : av && raw.vkn === av ? 'ayri' : null; if (!col) continue;
+          const raw = ublParse(xml); if (!raw || !raw.no) continue;
+          const col = hv && raw.vkn === hv ? 'inbox' : av && raw.vkn === av ? 'ayri' : null; if (!col || known(raw, col)) continue;
           raw.messageId = m.id; raw.source = 'app-gmail';
           await db.doc(col + '/' + invoiceDocId(raw)).set(raw);
           if (col === 'inbox') { added++; inbox.push(raw); } else { tAdded++; ayriDb.push(raw); ayriSet(); }
@@ -929,6 +1029,9 @@ async function gmailCheck(manual) {
 /* Uygulama açık kaldıkça Gmail'e kendiliğinden yeniden bakar (en sık 30 dakikada bir); telefona geri dönünce de bakar.
    Claude içinde Gmail bağlayıcısıyla, Claude dışında Gmail köprüsüyle çalışır. */
 setInterval(() => { if (document.visibilityState === 'visible') gmailCheck(false); }, 5 * 60e3);
+/* Uygulama günlerce açık kalsa da gün değişince günlük yedek ve Drive yedeği yeniden denenir */
+let bkDay = today();
+setInterval(() => { if (today() === bkDay || (db && !ready)) return; bkDay = today(); autoBackup(); setTimeout(() => driveBackup(false), 6000); }, 10 * 60e3);
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') gmailCheck(false); });
 if (!hasClaude) { setTimeout(() => gmailCheck(false), 1500); setTimeout(autoBackup, 3000); setTimeout(() => driveBackup(false), 6000); setTimeout(() => { ayriSet(); matchAyriShips(); }, 500); }
 /* Uygulama aynı telefonda iki sekmede açıksa biri diğerinin kaydını ezmesin */
@@ -974,6 +1077,8 @@ function dtile(s) {
   const d = pd(s);
   return `<div class="dt"><b>${d.getDate()}</b><span>${MONTHS[d.getMonth()]}</span></div>`;
 }
+/* Kapalı sezona yeni kayıt ancak onaylanırsa girer */
+const closedNo = () => !!season().closed && !window.confirm(season().name + ' kapalı (eski) bir sezon. Yeni kayıt bu eski sezona eklensin mi?\n\nGüncel sezona eklemek için İptal\'e basın ve Sezonlar\'dan güncel sezona dönün.');
 const ro = () => season().closed ? `<div class="alert"><b>${esc(season().name)} kapalı</b>Eski bir sezonu görüntülüyorsunuz. <a href="#sezonlar" style="color:inherit;font-weight:700">Sezonlar</a> sekmesinden güncel sezona dönebilirsiniz.</div>` : '';
 /* ---------- Açılış selamı: saate göre selam ve günün kısa özeti ---------- */
 function selam() {
@@ -1041,8 +1146,8 @@ function shipCard() {
   const done = all.filter(s => s.no).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3), avg = kgPerKasa(), TO = {ana: HALCI(), ayri: AYRI() || 'Diğer alıcı'};
   const age = s => { const n = -dayDiff(s.date); return n <= 0 ? 'bugün götürüldü' : n + ' gün oldu'; };
   return `<form class="card" id="fs" novalidate><div class="hd"><h3>Giden kasa</h3><span>${wait.length ? wait.length + ' fatura bekliyor' : 'Fatura bekleyen yok'}</span></div>
-  <p class="sub">Malı götürdüğün gün kaç kasa olduğunu yaz. Fatura gelince bu kasa sayısı o hasata kendiliğinden bağlanır. Toplamlara fatura gelince girer.</p>
-  ${wait.length ? `<ul class="list">${wait.map(s => `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span><span style="color:var(--warn);font-weight:700">Fatura bekleniyor</span> · ${age(s)}${avg ? ' · tahmini ' + num(s.kasa * avg, 0) + ' kg' : ''}${s.note ? ' · ' + esc(s.note) : ''}</span></div><button type="button" class="sec" style="min-height:44px;font-size:14px" data-shipdel="${esc(s.id)}">Sil</button></li>`).join('')}</ul>` : ''}
+  <p class="sub">Malı götürdüğün gün kaç kasa olduğunu yaz. Fatura gelince bu kasa sayısı o hasata kendiliğinden bağlanır; uygulama emin olamazsa "Faturaya bağla" ile sen seçersin. Toplamlara fatura gelince girer.</p>
+  ${wait.length ? `<ul class="list">${wait.map(s => `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span><span style="color:var(--warn);font-weight:700">Fatura bekleniyor</span> · ${age(s)}${avg ? ' · tahmini ' + num(s.kasa * avg, 0) + ' kg' : ''}${s.note ? ' · ' + esc(s.note) : ''}</span></div>${shipInvs(s).length ? `<button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shiplink="${esc(s.id)}">Faturaya<br>bağla</button>` : ''}<button type="button" class="sec" style="min-height:44px;font-size:14px" data-shipdel="${esc(s.id)}">Sil</button></li>`).join('')}</ul>` : ''}
   <div class="row2"><div><label for="s-date">Götürdüğün gün</label><input type="date" id="s-date" value="${today()}"></div>
   <div><label for="s-kasa">Kasa sayısı</label><input id="s-kasa" inputmode="numeric" placeholder="Örn. 120"></div></div>
   <div class="row2"><div><label for="s-to">Kime</label><select id="s-to"><option value="ana">${esc(HALCI())}</option>${AYRI() ? `<option value="ayri">${esc(AYRI())}</option>` : ''}</select></div>
@@ -1071,6 +1176,7 @@ function submitS() {
   const date = $('#s-date').value, k = parse($('#s-kasa').value);
   if (!date) return toast('Tarih seçin');
   if (!(k > 0)) return toast('Kasa sayısını girin');
+  if (closedNo()) return toast('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   const to = $('#s-to').value; SH().push({id: uid(), season: S.active, date, kasa: Math.round(k), to, skip: to === 'ayri' ? ayri.filter(i => i.date >= date).map(i => i.no) : [], note: $('#s-note').value.trim() || null, no: null, created: stamp()});
   if ($('#s-to').value === 'ayri') matchAyriShips();
   const saved = save('Giden kasa kaydedildi'); render(); if (saved) toast(num(k, 0) + ' kasa kaydedildi · fatura bekleniyor');
@@ -1094,6 +1200,7 @@ function submitH() {
   const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - KES() / 100)) : 0;
   const gone = () => { ui.edit = null; render(); toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); };
   if (ui.edit && !S.harvests.some(x => x.id === ui.edit.id)) return gone();
+  if (!ui.edit && closedNo()) return fail('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id), linked = !!(x.invoiceNo || invOf(x.id) || (x.lines || []).length);
     if (linked && (Number(x.kg) !== kg || (Number(x.price) || null) !== price)) return fail('Bu hasat faturaya bağlı. Kg ve fiyat değiştirilemez. Diğer alanları düzenleyebilirsiniz.');
     if (!linked) {
@@ -1135,6 +1242,7 @@ function submitE() {
   if (!(amount > 0)) return fail('Tutarı girin.');
   const v = {date: $('#e-date').value || null, cat: $('#e-cat').value, desc, qty: $('#e-qty').value.trim(), unit: $('#e-unit').value.trim(), amount, updated: stamp()};
   if (ui.edit && !S.expenses.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
+  if (!ui.edit && closedNo()) return fail('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   if (ui.edit) Object.assign(S.expenses.find(x => x.id === ui.edit.id), v);
   else S.expenses.push({id: uid(), season: S.active, created: stamp(), ...v});
   done(ui.edit ? 'Masraf güncellendi' : 'Masraf kaydedildi');
@@ -1179,6 +1287,7 @@ function submitP() {
   const v = {date: $('#p-date').value, type, party: $('#p-party').value.trim(), amount, due: type === 'cheque' ? $('#p-due').value || null : null, status,
     no: $('#p-no').value.trim(), bank: $('#p-bank').value.trim(), note: $('#p-note').value.trim(), updated: stamp()};
   if (ui.edit && !S.payments.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
+  if (!ui.edit && closedNo()) return fail('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   if (ui.edit) { const x = S.payments.find(x => x.id === ui.edit.id); /* Tahsil tarihi durumla birlikte güncellenir: beklemeye ya da karşılıksıza alınan çekte silinir */
     v.collectedOn = status === 'collected' ? (x.status === 'collected' && x.collectedOn ? x.collectedOn : today()) : status === 'not_applicable' ? v.date : null; Object.assign(x, v); }
   else S.payments.push({id: uid(), season: S.active, created: stamp(), collectedOn: status === 'collected' || status === 'not_applicable' ? v.date : null, ...v});
@@ -1227,15 +1336,17 @@ function dueText(x) {
   if (n === 0) return {t: 'Vadesi bugün', c: 'var(--red)'};
   return {t: n + ' gün kaldı', c: n <= 7 ? 'var(--warn)' : 'var(--gt)'};
 }
-const waiting = () => inS(S.payments).filter(x => x.type === 'cheque' && x.status === 'pending').sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+/* Bekleyen çekler bütün sezonlardan gelir: yeni sezona geçince eski sezonda alınmış çekin uyarısı kaybolmaz */
+const waiting = () => S.payments.filter(x => x.type === 'cheque' && x.status === 'pending').sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999'));
+const otherSeason = x => x.season && x.season !== S.active ? ' · ' + esc((S.seasons.find(s => s.id === x.season) || {}).name || 'eski sezon') : '';
 function dueCard() {
   const w = waiting(); if (!w.length) return '';
   return `<section class="card"><div class="hd"><h3>Çek vadeleri</h3><span>${w.length} bekleyen · ${TL(sum(w, x => x.amount), 0)}</span></div><ul class="list">${w.map(x => { const d = dueText(x);
-    return `<li><div class="lm"><b>${TL(x.amount, 0)} · vade ${fd(x.due)}</b><span><span style="color:${d.c};font-weight:700">${d.t}</span>${[x.party, x.bank, x.no && 'no ' + x.no].filter(Boolean).map(v => ' · ' + esc(v)).join('')}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil edildi</button></li>`; }).join('')}</ul></section>`;
+    return `<li><div class="lm"><b>${TL(x.amount, 0)} · vade ${fd(x.due)}</b><span><span style="color:${d.c};font-weight:700">${d.t}</span>${[x.party, x.bank, x.no && 'no ' + x.no].filter(Boolean).map(v => ' · ' + esc(v)).join('')}${otherSeason(x)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil edildi</button></li>`; }).join('')}</ul></section>`;
 }
 function dueBanner() {
   const w = waiting().filter(x => x.due && dayDiff(x.due) <= 7); if (!w.length) return '';
-  return w.map(x => { const d = dueText(x); return `<a href="#tahsilat" class="alert" style="display:block;text-decoration:none;color:inherit"><b>${TL(x.amount, 0)} çek · ${d.t}</b>Vade ${fd(x.due)} · ${esc(x.party || '')}. Tahsil ettiysen Tahsilat sayfasından işaretle.</a>`; }).join('');
+  return w.map(x => { const d = dueText(x); return `<a href="#tahsilat" class="alert" style="display:block;text-decoration:none;color:inherit"><b>${TL(x.amount, 0)} çek · ${d.t}</b>Vade ${fd(x.due)} · ${esc(x.party || '')}${otherSeason(x)}. Tahsil ettiysen Tahsilat sayfasından işaretle.</a>`; }).join('');
 }
 
 /* ---------- Ayrı tutulan ikinci alıcı: ayrı sayfa, hiçbir hesaba katılmaz ---------- */
@@ -1286,7 +1397,8 @@ function chkCard(list, kind) {
   <p class="sub" style="color:var(--mut);margin:6px 0 0">${list.length} faturada ${KURAL}.${old ? ` Daha önce gördüğün ${old} fark listede "kesinti farkı" diye işaretli; faturaya dokununca açılır.` : ''}</p>
   ${bad.length ? `<ul class="list" style="margin-top:8px">${bad.map(x => `<li><button class="it" data-chk="${kind}:${esc(x.i.no)}">${dtile(x.i.date)}<div class="lm"><b style="color:var(--red)">${esc(x.i.no)}</b><span>${x.p.join('<br>')}</span></div></button><button class="sec" style="min-height:44px;font-size:14px" data-chkok="${esc(x.i.no)}">Tamam</button></li>`).join('')}</ul>` : ''}</section>`;
 }
-const fullBackup = () => JSON.stringify({...S, ayriFaturalar: ayriDb, ...(ayriErr && !tReady ? {ayriEksik: true} : {})}, null, 1);
+/* "ayriEksik" yalnızca o anki yedeğin işaretidir; kayıtlara girmez. Eski bir yedekten kayda geçmişse burada atılır, Drive yedeğini durdurmaz. */
+const fullBackup = () => { const {ayriEksik, ...rest} = S; return JSON.stringify({...rest, ayriFaturalar: ayriDb, ...(ayriErr && !tReady ? {ayriEksik: true} : {})}, null, 1); };
 /* Yedek tarihi ancak dosya gerçekten kaydedilince/paylaşılınca güncellenir; iptal edilirse değişmez */
 async function exportBackup() { const x = new Date(); if (!await deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json')) return; ST().lastExport = today(); save('Telefona yedek alındı'); render(); }
 /* ---------- Google Drive: her gün bir kopya "Sera Hasat Takip Yedekleri" klasörüne ---------- */
@@ -1375,7 +1487,7 @@ async function kopruDrive(manual) {
     else status(result);
   } catch (e) {
     ST().driveFails = (ST().driveFails || 0) + 1;
-    m = e === 'anahtar' ? 'Drive yedeği alınamadı: köprü anahtarı tutmuyor' : e === 'eski' ? 'Drive yedeği için köprü kodunu güncelle: Ayarlar → Köprü kodunu kopyala, Google\'da yapıştırıp yeni sürüm olarak dağıt' : 'Drive yedeği alınamadı: internet bağlantısını kontrol et';
+    m = e === 'anahtar' ? 'Drive yedeği alınamadı: köprü anahtarı tutmuyor (Ayarlar → Köprü anahtarı)' : e === 'eski' ? 'Drive yedeği için köprü kodunu güncelle: Ayarlar → Köprü kodunu kopyala, Google\'da yapıştırıp yeni sürüm olarak dağıt' : 'Drive yedeği alınamadı: internet bağlantısını kontrol et';
     if (manual) toast(m); else status(m);
   }
   gdBusy = false;
@@ -1545,6 +1657,8 @@ function ayarAlan() {
   <label for="k-avkn">İkinci alıcının vergi numarası</label><input id="k-avkn" inputmode="numeric" placeholder="İsteğe bağlı" value="${v('ayriVkn')}">
   <p class="note">İkinci alıcının faturaları ve ondan aldığın paralar ayrı bir sayfada tutulur; hasat toplamlarına katılmaz.</p>
   <label for="k-kopru">Gmail köprüsü adresi</label><input id="k-kopru" type="url" inputmode="url" autocapitalize="off" placeholder="https://script.google.com/macros/s/…/exec" value="${v('kopru')}">
+  <label for="k-kanahtar">Köprü anahtarı</label><input id="k-kanahtar" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Kod kopyalanınca kendiliğinden oluşur" value="${v('kopruAnahtar')}">
+  <p class="note">Köprüyü ikinci bir telefonda da kullanacaksan bu anahtarı oraya da aynen yaz. Boş bırakırsan mevcut anahtar silinmez.</p>
   <div class="btns"><button type="button" class="sec" style="flex:1" data-kopru-kod="1">Köprü kodunu kopyala</button></div>
   <p class="note">Claude olmadan Gmail'den fatura almak için: 1) script.google.com'da Yeni proje aç, içini sil, kopyaladığın kodu yapıştır, kaydet. 2) Dağıt → Yeni dağıtım → Web uygulaması; "Şu kullanıcı olarak yürüt: Ben", "Erişimi olanlar: Herkes". 3) İzin ver (uyarı çıkarsa Gelişmiş → … sayfasına git). 4) Verilen /exec adresini buraya yapıştır. Kod senin hesabında çalışır; içindeki gizli anahtarı bilmeyen kullanamaz.</p></details>`;
 }
@@ -1559,10 +1673,13 @@ function ayarOku(root) {
   if (gg !== null && !(gg >= 1 && gg <= 365)) return 'Gün sayısını 1 ile 365 arasında yaz.';
   const kp = g('k-kopru'), eskiKp = KOPRU(), eskiV = [VKN('halciVkn'), VKN('ayriVkn'), ST().gmailFrom || '', ST().gmailKonu || '', ST().gmailGun || null].join('|');
   if (kp && !/^https:\/\/script\.google(usercontent)?\.com\/\S+$/.test(kp)) return 'Gmail köprüsü adresi https://script.google.com/macros/s/…/exec biçiminde olmalı.';
+  const ka = g('k-kanahtar').replace(/\s/g, ''), eskiKa = ST().kopruAnahtar || '';
+  if (ka && !/^[0-9a-f]{16,128}$/i.test(ka)) return 'Köprü anahtarı sadece rakam ve a–f harflerinden oluşmalı.';
+  if (ka && eskiKa && ka !== eskiKa && !window.confirm('Köprü anahtarını değiştirmek istediğinizden emin misiniz? Anahtar, Google\'daki köprü kodundakiyle aynı olmalı.')) return 'Mevcut köprü anahtarı korundu.';
   if (eskiKp && kp !== eskiKp && !window.confirm('Gmail ve Drive köprüsünü değiştirmek istediğinizden emin misiniz? Mevcut bağlantı ayarlarını korumak için iptal edin.')) return 'Mevcut köprü korundu.';
-  Object.assign(ST(), {ad: g('k-ad'), urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp});
+  Object.assign(ST(), {ad: g('k-ad'), urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp, ...(ka ? {kopruAnahtar: ka} : {})});
   const yeniV = [hv, av, gf, g('k-gkonu'), gg ? Math.round(gg) : null].join('|');
-  if (kp !== eskiKp || yeniV !== eskiV) { gm.state = ''; const m = gmLoad(); delete m.last; if (yeniV !== eskiV) delete m.msgs; gmSave(m); if (kp || (hasClaude && (hv || av))) setTimeout(() => gmailCheck(true), 400); }
+  if (kp !== eskiKp || (ka && ka !== eskiKa) || yeniV !== eskiV) { gm.state = ''; const m = gmLoad(); delete m.last; if (yeniV !== eskiV) delete m.msgs; gmSave(m); if (kp || (hasClaude && (hv || av))) setTimeout(() => gmailCheck(true), 400); }
   return '';
 }
 function vKurulum() {
@@ -1665,7 +1782,8 @@ document.addEventListener('click', e => {
   if (b.dataset.chk) { const [k, no] = b.dataset.chk.split(':'), i = (k === 'ana' ? S.invoices : ayri).find(x => x.no === no); if (i) invDlg(i, k); return; }
   if (b.dataset.tpdel) { const x = TP().find(y => y.id === b.dataset.tpdel); if (x) confirmDlg('Ödeme silinsin mi?', `${fd(x.date)} · ${TL(Number(x.amount))}. Silinen kayıtlar menüsünden geri getirilebilir.`, 'Sil', () => remove('t', x.id)); return; }
   if (b.dataset.shipun) { confirmDlg('Kasa bu faturadan ayrılsın mı?', 'Kasa tekrar "Fatura bekleniyor" olur ve bu faturaya bir daha bağlanmaz. Faturaya ve hasat kayıtlarına başka bir şey olmaz.', 'Ayır', () => unShip(b.dataset.shipun)); return; }
-  if (b.dataset.shipdel) { const a = SH(), i = a.findIndex(s => s.id === b.dataset.shipdel); if (i < 0) return; const [g] = a.splice(i, 1); const saved = save('Giden kasa silindi'); render(); if (saved) toast('Giden kasa silindi', () => { a.splice(i, 0, g); save('Geri alındı'); render(); }); return; }
+  if (b.dataset.shiplink) { shipLinkDlg(b.dataset.shiplink); return; }
+  if (b.dataset.shipdel) { const a = SH(), i = a.findIndex(s => s.id === b.dataset.shipdel); if (i < 0) return; const [g] = a.splice(i, 1); const saved = save('Giden kasa silindi'); render(); if (saved) toast('Giden kasa silindi', () => { const c = SH(); if (!c.some(s => s.id === g.id)) c.splice(Math.min(i, c.length), 0, g); save('Geri alındı'); render(); }); return; }
   if (b.dataset.gmail) { gmailCheck(true); return; }
   if (b.dataset.addinv) { const i = S.invoices.find(i => i.no === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
     i.left = i.left.filter(k => isUrun(i.lines[k]));
@@ -1674,7 +1792,7 @@ document.addEventListener('click', e => {
   if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); ui.edit = {t, id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
   if (b.dataset.cat) { ui.cat = b.dataset.cat; render(); return; }
   if (b.dataset.ptype) { ui.ptype = b.dataset.ptype; ui.ptypeId = ui.edit ? ui.edit.id : null; keepForm(render); return; }
-  if (b.dataset.collect) { const x = S.payments.find(x => x.id === b.dataset.collect); if (!x) { render(); return; } const prev = {...x}; Object.assign(x, {status: 'collected', collectedOn: today(), updated: stamp()}); const saved = save('Çek tahsil edildi'); render(); if (saved) toast('Çek tahsil edildi', () => { Object.assign(x, prev); save(); render(); }); return; }
+  if (b.dataset.collect) { const x = S.payments.find(x => x.id === b.dataset.collect); if (!x) { render(); return; } const prev = {...x}; Object.assign(x, {status: 'collected', collectedOn: today(), updated: stamp()}); const saved = save('Çek tahsil edildi'); render(); if (saved) toast('Çek tahsil edildi', () => { const y = S.payments.find(p => p.id === prev.id); if (!y) return; Object.assign(y, {status: prev.status, collectedOn: prev.collectedOn ?? null, updated: stamp()}); save('Geri alındı'); render(); }); return; }
   if (b.dataset.season) { S.active = b.dataset.season; ui.edit = null; save('Sezon değişti'); location.hash = 'hasat'; render(true); return; }
   const a = b.dataset.act;
   if (a === 'ayarlar') { ayarDlg(); return; }
@@ -1694,9 +1812,16 @@ document.addEventListener('click', e => {
 });
 function remove(t, id) {
   const arr = S[ARR[t]] || (S[ARR[t]] = []), i = arr.findIndex(x => x.id === id); if (i < 0) { ui.edit = null; render(); return; } const [gone] = arr.splice(i, 1);
-  const tr = S.trash || (S.trash = []); tr.unshift({t, at: stamp(), item: gone}); if (tr.length > 200) tr.length = 200;
+  const at = stamp(), tr = S.trash || (S.trash = []); tr.unshift({t, at, item: gone}); if (tr.length > 200) tr.length = 200;
+  /* Faturaya bağlı hasat silinirse fatura bunu hatırlar: silinenler listesi taşsa bile faturadan yeniden eklenmez */
+  if (t === 'h') { const inv = invOf(id); if (inv) inv.deleted = [...new Set([...(inv.deleted || []), id])]; }
   ui.edit = null; const saved = save('Kayıt silindi'); render();
-  if (saved) toast('Kayıt silindi', () => { arr.splice(i, 0, gone); S.trash = (S.trash || []).filter(x => !(x.item && x.item.id === gone.id)); save('Geri alındı'); render(); });
+  /* Geri al: bu arada başka cihazdan güncelleme geldiyse bile kayıt güncel listeye geri konur, kaybolmaz */
+  if (saved) toast('Kayıt silindi', () => {
+    const a = S[ARR[t]] || (S[ARR[t]] = []); if (!a.some(x => x.id === gone.id)) a.splice(Math.min(i, a.length), 0, gone);
+    S.trash = (S.trash || []).filter(x => !(x.item && x.item.id === gone.id && x.at === at));
+    if (t === 'h') S.invoices.forEach(v => { if (v.deleted) v.deleted = v.deleted.filter(x => x !== gone.id); });
+    save('Geri alındı'); render(); });
 }
 const dot = s => { if (!s) return '—'; const [y, m, d] = s.split('-'); return d + '.' + m + '.' + y; };
 function invDetail(x) {
@@ -1744,9 +1869,12 @@ function trashDlg() {
   dialog(`<h3>Silinen kayıtlar</h3><p class="note" style="font-size:15px">Sildiğin hasat, masraf ve tahsilat kayıtları burada saklanır (son 200). Geri getirince eski yerine döner.</p>
   ${tr.length ? `<ul class="list">${tr.map((x, k) => `<li><div class="lm"><b>${TK[x.t]}</b><span>${desc(x)}<br><small>Silinme: ${new Date(x.at).toLocaleString('tr-TR')}</small></span></div><button class="sec" style="min-height:44px;font-size:14px" data-un="${k}">Geri getir</button></li>`).join('')}</ul>` : '<p class="empty">Silinen kayıt yok.</p>'}
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-un]').forEach(b => b.onclick = () => {
+    /* Kaydedilemezse geri getirme ekranda da geri alınır: kaydedilmemiş bir değişiklik görünür kalmaz */
+    const before = JSON.parse(JSON.stringify(S));
     const [x] = S.trash.splice(Number(b.dataset.un), 1), arr = S[ARR[x.t]] || (S[ARR[x.t]] = []);
     if (!arr.some(y => y.id === x.item.id)) arr.push(x.item);
-    d.remove(); const saved = save('Kayıt geri getirildi'); render(); if (saved) toast(TK[x.t] + ' kaydı geri getirildi');
+    if (x.t === 'h') S.invoices.forEach(v => { if (v.deleted) v.deleted = v.deleted.filter(id => id !== x.item.id); });
+    d.remove(); const saved = save('Kayıt geri getirildi'); if (!saved) S = before; render(); if (saved) toast(TK[x.t] + ' kaydı geri getirildi');
   }));
 }
 async function backupsDlg() {
@@ -1816,8 +1944,8 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
       if (!data.settings) data.settings = {};
       if (!validState(data) || (data.ayriFaturalar != null && !Array.isArray(data.ayriFaturalar))) throw 0;
       confirmDlg('Yedek yüklensin mi?', `${data.harvests.length} hasat, ${data.expenses.length} masraf, ${data.payments.length} tahsilat kaydı bu telefondaki verilerin yerine geçecek.`, 'Yükle', async () => {
-        const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : [];
-        delete data.ayriFaturalar;
+        const tf = Array.isArray(data.ayriFaturalar) ? data.ayriFaturalar : [], eksik = !!data.ayriEksik;
+        delete data.ayriFaturalar; delete data.ayriEksik;
         if (!db) data.ayriKayit = [...(data.ayriKayit || []), ...tf.filter(t => t && t.no && !(data.ayriKayit || []).some(i => sameInv(i, t)))];
         if (!await restoreState(data, 'Dosyadan yükleme öncesi', 'Yedek yüklendi')) return;
         let missed = 0;
@@ -1827,7 +1955,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
           }
         }
         d.remove(); render(true);
-        toast(missed ? missed + ' ayrı fatura yüklenemedi. Diğer kayıtlar yüklendi.' : 'Yedek yüklendi');
+        toast(missed ? missed + ' ayrı fatura yüklenemedi. Diğer kayıtlar yüklendi.' : eksik ? 'Yedek yüklendi. Bu yedekte ' + (AYRI() || 'diğer alıcı') + ' faturaları eksik olabilir; e-postadan yeniden gelirler.' : 'Yedek yüklendi');
       });
     } catch (e) { toast('Bu dosya Sera Hasat Takip yedeği değil'); }
     f.value = '';
