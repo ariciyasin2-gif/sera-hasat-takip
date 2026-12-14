@@ -76,9 +76,9 @@ function toOpenSeason(x) {
   return false;
 }
 toOpenSeason(S);
+if (!S.invoices) S.invoices = [];
 okState = JSON.stringify(S);
 
-if (!S.invoices) S.invoices = [];
 /* ---------- Ayarlar: her kullanıcı kendi ürününü, halcisini ve alıcısını yazar ---------- */
 const hasClaude = !!(window.claude && window.claude.use);
 const ST = () => S.settings || (S.settings = {});
@@ -583,7 +583,7 @@ function save(msg) {
   if (!cache()) {
     /* Telefona yazılamadı: değişiklik geri alınır, toplamlarda ve listede kalmaz (form değerleri done() içinde korunur).
        İki sekme çakışmasında geri alınmaz: o durumda kullanıcı iki sekmeyi karşılaştırıp seçer. */
-    if (!tabWarning && okState) { try { const back = JSON.parse(okState); if (validState(back)) { S = back; ayriSet(); } } catch (e) {} }
+    if (!tabWarning && okState) { try { const back = JSON.parse(okState); if (validState(back)) { if (!back.invoices) back.invoices = []; S = back; ayriSet(); } } catch (e) {} }
     const warning = tabWarning || 'Kaydedilemedi. Depolama iznini ve boş alanı kontrol edin. Sayfayı kapatmadan yedek indirin.';
     if (tabWarning) tabNotice(); else status(warning);
     toast(warning); return false;
@@ -648,8 +648,9 @@ async function restoreState(data, why, msg) {
   if (before !== S || snapshot !== JSON.stringify(S)) {
     toast('Kayıtlar değişti. Geri yüklemeyi yeniden deneyin.'); return false;
   }
+  if (!next.invoices) next.invoices = [];
+  toOpenSeason(next); /* Kapalı sezonda alınmış bir yedeğe dönülse de uygulama güncel sezonda açılır; kayıtlar değişmez */
   S = next;
-  if (!S.invoices) S.invoices = [];
   if (!save(msg)) { S = before; return false; }
   ui.edit = null;
   return true;
@@ -1452,7 +1453,7 @@ function vSezon() {
     <div class="btns"><button class="pri" data-act="season-save">Kaydet</button></div>
     ${!cur.closed ? '<div class="btns"><button class="sec" style="flex:1" data-act="season-new">Sezonu kapat, yeni sezon başlat</button></div>' : (open ? `<div class="btns"><button class="sec" style="flex:1" data-season="${esc(open.id)}">Güncel sezona dön</button></div>` : '')}
   </section>
-  <section class="card"><h3>Tüm sezonlar</h3><ul class="list">${[...S.seasons].reverse().map(s => { const t = totals(s.id); return `<li><button class="it" data-season="${esc(s.id)}"><div class="lm"><b>${esc(s.name)} ${s.id === S.active ? '<span class="tag">Açık</span>' : ''}${s.closed ? ' <span class="tag w">Kapandı</span>' : ''}</b><span>${KG(t.kg)} · masraf ${TL(t.exp, 0)} · alacak ${TL(t.owed, 0)}</span></div><div class="lv">${TL(t.net, 0)}<span>net satış</span></div></button></li>`; }).join('')}</ul></section>
+  <section class="card"><h3>Tüm sezonlar</h3><ul class="list">${[...S.seasons].reverse().map(s => { const t = totals(s.id); return `<li><button class="it" data-season="${esc(s.id)}"><div class="lm"><b>${esc(s.name)} ${s.id === S.active ? '<span class="tag">Görüntülenen</span>' : ''}${s.closed ? ' <span class="tag w">Kapandı</span>' : ' <span class="tag">Açık</span>'}</b><span>${KG(t.kg)} · masraf ${TL(t.exp, 0)} · alacak ${TL(t.owed, 0)}</span></div><div class="lv">${TL(t.net, 0)}<span>net satış</span></div></button></li>`; }).join('')}</ul></section>
   <p class="note">${db ? 'Kayıtlar buluta kaydedilir ve her açılışta eşitlenir.' : 'Kayıtlar bu telefonda saklanır.'} İsterseniz menüden (•••) ayrıca yedek alabilirsiniz.</p>`;
 }
 
@@ -1475,7 +1476,28 @@ function anaCard() {
   ${r('Eline geçen toplam', TL(cash + chqIn))}
   ${r('Çekler tahsil edilince geçecek', TL(chqWait))}
   </table>
-  <p style="margin-top:10px">Hasat tablosuna göre net satış ${TL(t.net)}.${Math.abs(billed - t.net) >= 1 ? ` Faturalarla arasındaki ${TL(Math.abs(billed - t.net))} fark, tabloya eklenmeyen başka ürün satırlarından ya da faturası henüz gelmemiş hasatlardan gelebilir.` : ''} Tahsilattaki tüm ödemeler ${esc(HALCI())} ödemesi sayılır.</p></div></section>`;
+  ${fark(billed, t)}
+  <p style="margin-top:10px">Tahsilattaki tüm ödemeler ${esc(HALCI())} ödemesi sayılır.</p></div></section>`;
+}
+/* Faturaların toplamı ile hasat tablosunun neti neden farklı: faturadaki başka ürün (tabloya girmez) ve faturası henüz gelmemiş hasat, rakamıyla gösterilir */
+function otherShare(i) {
+  const ur = (i.lines || []).filter(isUrun), all = (i.lines || []).length;
+  if (!ur.length) return Number(i.payable) || 0;
+  if (ur.length === all) return 0;
+  return r2((Number(i.payable) || 0) - payShare(sum(ur, l => Number(l.amount)), i));
+}
+function fark(billed, t) {
+  const inv = S.invoices.filter(inSeason), other = r2(sum(inv, otherShare)), wait = t.h.filter(h => !invOf(h.id) && !h.invoiceNo), waitNet = r2(sum(wait, h => h.net));
+  const rest = r2(t.net - (billed - other) - waitNet), U = esc((URUN() || 'ürün').toLocaleLowerCase('tr-TR'));
+  if (Math.abs(billed - t.net) < 1) return `<p style="margin-top:10px">Hasat tablosundaki net satış (${TL(t.net)}) faturalarla aynı.</p>`;
+  const r = (a, b) => `<tr><td>${a}</td><td class="r">${b}</td></tr>`;
+  return `<p style="margin-top:12px;font-weight:700">Hasat tablosuyla fark</p><table>
+  ${r('Faturaların toplamı (net)', TL(billed))}
+  ${other >= .01 ? r(`Faturalardaki ${U} dışı ürün payı<br><small>Tabloya ve sezon toplamlarına girmez</small>`, '−' + TL(other)) : ''}
+  ${waitNet >= .01 ? r(`Faturası henüz gelmemiş ${wait.length} hasat`, '+' + TL(waitNet)) : ''}
+  ${Math.abs(rest) >= 1 ? r('Açıklanamayan fark<br><small>Elle girilen tutarları kontrol et</small>', (rest > 0 ? '+' : '−') + TL(Math.abs(rest))) : ''}
+  ${r('<b>Hasat tablosundaki net satış</b>', '<b>' + TL(t.net) + '</b>')}
+  </table><p style="margin-top:6px">Yukarıdaki "Kalan borç" gelen faturalara göredir${other >= .01 ? ` (${U} dışı ürünün parası dahil)` : ''}. Hasat sayfasındaki "Kalan alacak" hasat tablosuna göredir; ikisi arasındaki ${TL(Math.abs(billed - t.net))} fark yukarıdaki satırlardan gelir.</p>`;
 }
 function dueText(x) {
   if (!x.due) return {t: 'Vade tarihi girilmemiş', c: 'var(--mut)'};

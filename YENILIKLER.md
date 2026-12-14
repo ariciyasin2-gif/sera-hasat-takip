@@ -1,5 +1,15 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 24 (kararlı)
+
+Bu sürüm kararlı sürümdür: uygulamanın tamamı baştan sona yeniden incelendi, bütün testler ve iki telefonla deneme geçti.
+
+- Gmail köprüsü değişmedi; kod, adres ve anahtar aynen kalır. Yeniden kurulum gerekmez.
+- Tahsilat sayfasındaki halci hesabında, faturaların toplamı ile hasat tablosu arasındaki fark artık rakamıyla yazıyor: faturalardaki başka ürünün (ör. salatalık) payı ve faturası henüz gelmemiş hasatlar ayrı satırlarda.
+- Kapalı bir sezonda alınmış yedeğe dönülünce uygulama güncel sezonda açılıyor.
+- Sezonlar listesinde görüntülenen sezon "Görüntülenen", açık sezon "Açık" diye ayrı işaretleniyor.
+- Çok eski kayıtlarda telefona kayıt yapılamadığında uygulama bozulmuyor.
+
 ## Aralık 2026 · Sürüm 23
 
 - Gmail köprüsü bu güncellemeyle değişmez; kod, adres ve anahtar aynen kalır. Köprüyü Google'da yeniden dağıtıp yeni adres aldıysan, eski anahtarla kaydedebilirsin.

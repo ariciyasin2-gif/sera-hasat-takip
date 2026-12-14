@@ -19,7 +19,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
     render = () => {};
     window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, canonical, buildXlsx, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
-    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v} };
+    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
@@ -1220,4 +1220,40 @@ test('Ana halciye giden kasa, başka VKN’li faturaya bağlanmaz', async () => 
   S.shipments.push({id:'k2',season:'s1',date:'2026-03-03',kasa:10,to:'ana',toVkn:'1',skip:[],no:null});
   b.api.importInvoice(inv('V2','2026-03-04',[{qty:100,price:20}],1700));
   assert.equal(S.shipments[1].no, 'V2');
+});
+
+/* ---------- Kararlı sürüm ---------- */
+test('Halci hesabı farkı rakamıyla açıklar: başka ürün payı ve faturası gelmemiş hasat', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halci:'ADL', halciVkn:'1'};
+  S.harvests = [];
+  b.api.importInvoice(inv('K1','2026-03-02',[{qty:100,price:20}],1744));
+  const mix = inv('K2','2026-03-03',[{qty:100,price:20}],1800); mix.lines.push({item:'SALATALIK',qty:'10',price:'20',amount:'200'}); mix.gross='2200';
+  b.api.importInvoice(mix);
+  b.api.importInvoice({...inv('K3','2026-03-04',[{qty:50,price:20}],872), lines:[{item:'SALATALIK',qty:'50',price:'20',amount:'1000'}]});
+  S.harvests.push({id:'bekle',season:'s1',date:'2026-03-05',kg:10,price:20,net:174.4});
+  assert.equal(b.api.otherShare(S.invoices[1]), 163.64);
+  const h = b.api.vTahsilat();
+  assert.match(h, /Hasat tablosuyla fark/);
+  assert.match(h, /kabak dışı ürün payı/);
+  assert.match(h, /1\.035,64/);                 // 163,64 + 872
+  assert.match(h, /Faturası henüz gelmemiş 1 hasat/);
+  assert.doesNotMatch(h, /Açıklanamayan fark/);
+});
+
+test('Kapalı sezonda alınmış yedeğe dönülünce güncel sezon açılır', async () => {
+  const b = await boot();
+  const d = {...state('f'), seasons:[{id:'s0',name:'Eski',closed:'2026-01-01'},{id:'s1',name:'Yeni'}], active:'s0'};
+  assert.equal(await b.api.restoreState(d,'test','Yüklendi'), true);
+  assert.equal(b.api.state.active, 's1');
+  assert.match(b.api.vSezon(), /Görüntülenen/);
+});
+
+test('Fatura listesi olmayan eski kayıtta kayıt hatası uygulamayı bozmaz', async () => {
+  const raw = JSON.stringify({...state('local'), invoices: undefined});
+  const b = await boot({raw, fail:key});
+  b.api.state.harvests.push({id:'x',season:'s1',date:'2026-01-02',kg:1});
+  assert.equal(b.api.save('x'), false);
+  assert.ok(Array.isArray(b.api.state.invoices));
+  assert.doesNotThrow(() => b.api.vTahsilat());
 });
