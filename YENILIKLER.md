@@ -1,5 +1,17 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25 (kararlı)
+
+Gmail ve Drive köprüsü V24 ile aynı. Mevcut adres ve anahtar korunur. Yeniden kurulum gerekmez. Bu güncelleme eski kayıtları topluca değiştirmez.
+
+- Depolama alanı dolduğunda uygulama başarısız kaydı bildirir ve formdaki bilgileri korur.
+- Yedek yüklemeden önce geçersiz tarihleri, tekrarlanan kayıt kimliklerini ve bozuk fatura satırlarını denetler.
+- Hasat düzenlerken kilo ve fiyat aynı kaldığında kayıtlı net tutarı gösterir. Fatura kontrolü eski hasatlara yeni sera ve dönüm ayarlarını yazmaz.
+- Tahsilat ekranı kuruş farklarını da gösterir. Masraf kategorilerinde eski yedeklerden gelen tutarlar doğru toplanır.
+- Aynı fatura numarasını kullanan farklı vergi numaralı alıcıların kasa sayıları ayrı hesaplanır.
+- Excel, birden çok ürün içeren faturalarda hasat ekranıyla aynı net payı kullanır. Diğer alıcı sayfalarında kayıtlı sezonu gösterir.
+- Çevrimdışı kullanım için yalnızca uygulama dosyaları önbelleğe alınır.
+
 ## Aralık 2026 · Sürüm 24 (kararlı)
 
 Bu sürüm kararlı sürümdür: uygulamanın tamamı baştan sona yeniden incelendi, bütün testler ve iki telefonla deneme geçti.

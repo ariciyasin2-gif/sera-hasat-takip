@@ -17,7 +17,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   .replace(/^render\(\);\s*$/m, `
     render = () => {};
-    window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, canonical, buildXlsx, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
+    window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, cache, canonical, buildXlsx, anaCard, vMasraf, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
+      submitS, submitT, exportBackup, parse, vHasat,
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
     window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare };
   `);
@@ -86,6 +87,22 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     }
   };
 }
+
+// Kararlı V24 (e6f0ff3). Köprü değişiklikleri, sıradan güncellemelerden ayrı incelenir.
+test('V24 Gmail ve Drive köprüsü ile adres ve anahtar korumaları birebir aynı kalır', () => {
+  const code = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8').replaceAll('\r', '');
+  const blocks = [
+    ['const KOPRU =', 'async function gmailCheck', 'c19d293a7d7447d471dfa6d7796ef1e64211f9dbff7014b72a7d8e8aeda6c725'],
+    ['async function kopruDrive', 'function bkBanner()', '9a49449389722cca7c91301dd87c79982dee49e472e50aad6fda8c8f54b33cd0'],
+    ['function preserveBridge', 'function restoreProblem', '2a3a41ce387045da833dfd6a793337d80b4f371dcd962581abeb4a84e038702c'],
+    ['function bridgeChanged', 'const payShare', '16174ecc90b1386513608d2dae7dc6bfb9fb67a9e8a59e0e13f5aaefa4dbef78']
+  ];
+  for (const [start, end, hash] of blocks) {
+    const a = code.indexOf(start), b = code.indexOf(end, a);
+    assert.ok(a >= 0 && b > a, start);
+    assert.equal(require('node:crypto').createHash('sha256').update(code.slice(a,b)).digest('hex'), hash, start);
+  }
+});
 
 test('İki sekme birleştirmesi mevcut köprüyü karşı tarafla değiştirmez', async () => {
   const raw = JSON.stringify({...state('local'), settings:{kopru:'https://script.google.com/macros/s/TEST/exec',kopruAnahtar:'TEST-KEY'}});
@@ -479,9 +496,9 @@ test('Güncellemede yalnızca uygulamanın kendi eski önbellekleri silinir', as
   const src = fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8');
   const on = {}, deleted = [];
   const keys = ['sera-hasat-takip-v1', 'sera-hasat-takip-v2', 'baska-uygulama-v3', 'workbox-precache'];
-  const self = { addEventListener: (n, f) => on[n] = f, skipWaiting: noop, clients: { claim: noop }, location: { origin: 'https://x' } };
+  const self = { addEventListener: (n, f) => on[n] = f, skipWaiting: noop, clients: { claim: noop }, location: new URL('https://x/sera/sw.js') };
   const caches = { keys: async () => keys, delete: async k => { deleted.push(k); return true; }, open: async () => ({ addAll: async () => {} }) };
-  vm.runInNewContext(src, { self, caches, fetch: noop, URL });
+  vm.runInNewContext(src, { self, caches, fetch: noop, URL, Request, Response });
   const cur = src.match(/'(sera-hasat-takip-v\d+)'/)[1];
   keys.push(cur);
   let wait; on.activate({ waitUntil: p => wait = p });
@@ -1222,7 +1239,72 @@ test('Ana halciye giden kasa, başka VKN’li faturaya bağlanmaz', async () => 
   assert.equal(S.shipments[1].no, 'V2');
 });
 
+test('Ana halci hesabı 0,75 ve 0,01 TL farklarını aynı saymaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {halci:'ADL'};
+  S.invoices = [inv('F1','2026-03-02',[{qty:1,price:10}],10)];
+  for (const amount of [9.25, 9.99]) {
+    S.harvests = [{id:'h',season:'s1',date:'2026-03-01',kg:1,price:10,net:amount}];
+    const html = b.v.anaCard();
+    assert.doesNotMatch(html, /faturalarla aynı/);
+  }
+});
+
+test('Masraf kategori toplamı sayısal tutarları toplar', async () => {
+  const b = await boot(), S = b.api.state;
+  S.expenses = [
+    {id:'e1',season:'s1',date:'2026-03-01',cat:'Mazot',amount:100},
+    {id:'e2',season:'s1',date:'2026-03-02',cat:'Mazot',amount:50}
+  ];
+  assert.match(b.v.vMasraf(), /₺150/);
+});
+
+test('Hasat düzenlemesi korur eski kayıtlı neti calcH ve submitH içinde', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {kesinti:15};
+  const h = {id:'h1',season:'s1',date:'2026-03-01',kg:100,price:10,net:872};
+  S.harvests = [h]; b.v.ui.edit = {t:'h',id:'h1'};
+  const val = (q, value) => { b.nodes[q] = {...(b.nodes[q] || {}), value}; };
+  val('#h-date','2026-03-01'); val('#h-kg','100'); val('#h-price','10');
+  val('#h-area',''); val('#h-kime',''); val('#h-donum',''); val('#h-kasa','');
+  b.v.calcH();
+  assert.match(b.nodes['#h-net'].innerHTML, /872/);
+  b.v.submitH();
+  assert.equal(h.net,872);
+});
+
+test('Excel çok ürünlü fatura paylaştırır neti ve eski deductions eksik faturayı alır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak'};
+  const mixed = inv('M1','2026-03-02',[{qty:10,price:20}],270);
+  mixed.lines.push({item:'DOMATES',qty:'5',price:'20',amount:'100'});
+  mixed.gross = '300';
+  const old = inv('OLD','2026-03-03',[{qty:1,price:10}],9);
+  delete old.deductions;
+  S.invoices = [mixed,old];
+  const xml = new TextDecoder().decode(await b.v.buildXlsx().arrayBuffer());
+  assert.match(xml, /<v>180<\/v>/);
+  assert.match(xml, /OLD/);
+  assert.doesNotMatch(xml, /DOMATES/);
+});
+
 /* ---------- Kararlı sürüm ---------- */
+test('Aynı numaralı farklı VKN faturalarında kasa kap toplamları ayrı hesaplanır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = { urun: 'kabak' };
+  const a = {...inv('ORTAK-1','2026-03-02',[{qty:10,price:20}],180,{vkn:'111',seller:'Halci A',notes:['Toplam Kap : 10']}), links:[], left:[], ship:[]};
+  const c = {...inv('ORTAK-1','2026-03-02',[{qty:10,price:20}],180,{vkn:'222',seller:'Halci B',notes:['Toplam Kap : 10']}), links:[], left:[], ship:[]};
+  S.invoices = [a,c];
+  S.shipments = [
+    {id:'ka',season:'s1',date:'2026-03-01',kasa:10,to:'ana',toVkn:'111',skip:[],no:null},
+    {id:'kb',season:'s1',date:'2026-03-01',kasa:10,to:'ana',toVkn:'222',skip:[],no:null}
+  ];
+  b.api.linkShip('ka', b.api.invKey(a));
+  b.api.linkShip('kb', b.api.invKey(c));
+  assert.deepEqual(S.shipments.map(s => s.no), ['ORTAK-1','ORTAK-1']);
+  assert.equal(S.invoices.map(i => i.ship.join()).join('|'), 'ka|kb');
+});
+
 test('Halci hesabı farkı rakamıyla açıklar: başka ürün payı ve faturası gelmemiş hasat', async () => {
   const b = await boot(), S = b.api.state;
   S.settings = {urun:'kabak', halci:'ADL', halciVkn:'1'};
@@ -1256,4 +1338,101 @@ test('Fatura listesi olmayan eski kayıtta kayıt hatası uygulamayı bozmaz', a
   assert.equal(b.api.save('x'), false);
   assert.ok(Array.isArray(b.api.state.invoices));
   assert.doesNotThrow(() => b.api.vTahsilat());
+});
+
+test('Kota hatasında sekme birleştirmesi bellekte sahte birleşik kayıt bırakmaz', async () => {
+  const b = await boot({fail:key});
+  const before = JSON.stringify(b.api.state);
+  const other = {...state('local'), expenses:[{id:'e-other',season:'s1',date:'2026-01-02',amount:2}]};
+  b.store.set(key, JSON.stringify(other));
+  assert.equal(b.v.cache(), false);
+  assert.equal(JSON.stringify(b.api.state), before);
+});
+
+test('Başarısız yerel kayıt önceden bekleyen bulut değişikliğini korur', async () => {
+  const store = new Map([[key, JSON.stringify(state('local'))], [key + '.pending', '1']]);
+  const b = await boot({fail:key, store});
+  b.api.state.harvests.push({id:'quota',season:'s1',date:'2026-01-02',kg:1});
+  assert.equal(b.api.save('kota'), false);
+  assert.equal(b.store.get(key + '.pending'), '1');
+});
+
+test('Geri yükleme doğrulaması bozuk yardımcı alanları ve kayıt kimliklerini reddeder', async () => {
+  const b = await boot(), inv = {no:'F1',date:'2026-02-01',lines:[{qty:1}],deductions:[],links:[],left:[],ship:[]};
+  const bad = [
+    {...state('f'), ayriKayit:[{...inv,deductions:[null]}]},
+    {...state('f'), invoices:[{...inv,notes:{text:'bad'}}]},
+    {...state('f'), invoices:[{...inv,addedLines:['0']}]},
+    {...state('f'), invoices:[{...inv,date:'2026-02-31'}]},
+    {...state('f'), ayriFaturalar:[{...inv,deductions:[null]}]},
+    {...state('f'), harvests:[{id:'x',season:'s1',kg:1},{id:'x',season:'s1',kg:2}]},
+    {...state('f'), trash:[{t:'invoice',at:'2026-02-01T00:00:00.000Z',item:{id:'x'}}]}
+  ];
+  for (const d of bad) assert.notEqual(b.api.restoreProblem(d), '');
+  const legacy = {...state('legacy'), invoices:[{...inv}]};
+  assert.equal(b.api.restoreProblem(legacy), '');
+});
+
+test('V24 diğer alıcı faturası ve silinen ödemesi yedekten eksiksiz döner', async () => {
+  const b = await boot();
+  const data = {...state('legacy'), ayriKayit:[inv('A1','2026-02-01',[{qty:10,price:20}],180)],
+    trash:[{t:'t',at:'2026-02-01T00:00:00.000Z',item:{id:'t1',date:'2026-01-02',amount:5}}]};
+  assert.equal(b.api.restoreProblem(b.api.ornekVeri()), '');
+  assert.equal(b.api.restoreProblem(data), '');
+  assert.equal(await b.api.restoreState(data, 'Deneme', 'Yüklendi'), true);
+  assert.equal(b.api.ayriList[0].no, 'A1');
+  assert.equal(JSON.parse(b.api.fullBackup()).trash[0].item.amount, 5);
+});
+
+test('Fatura kontrolü eski hasatlara güncel dönüm ve alan ayarını yazmaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {donum:2.75, area:'Yeni sera'};
+  const before = JSON.stringify(S.harvests);
+  b.api.restoreMissing();
+  assert.equal(JSON.stringify(S.harvests), before);
+  assert.match(b.v.vHasat(), /id="h-donum"[^>]+value="2,75"/);
+});
+
+test('Kasa kesirli veya geçersiz olamaz, Türkçe ondalık sayılar doğru okunur', async () => {
+  const b = await boot();
+  assert.equal(b.v.parse('1.234,56 ₺'), 1234.56);
+  assert.equal(b.v.parse('15.25'), 15.25);
+  for (const value of ['Infinity','1e309','12.34,50','0x10']) assert.ok(Number.isNaN(b.v.parse(value)));
+  for (const [k,v] of Object.entries({date:'2026-01-03',to:'ana',note:''})) b.nodes['#s-'+k] = {value:v};
+  for (const value of ['0,4','-1','2.5','Infinity']) {
+    b.nodes['#s-kasa'] = {value}; b.v.submitS();
+    assert.equal((b.api.state.shipments || []).length, 0);
+  }
+  b.nodes['#s-kasa'].value = '12'; b.v.submitS();
+  assert.equal(JSON.parse(b.store.get(key)).shipments[0].kasa, 12);
+});
+
+test('Kota dolduğunda kasa, ödeme ve eşitleme kopyası korunur', async () => {
+  const b = await boot({fail:key});
+  const base = JSON.stringify(state('base'));
+  b.store.set(key+'.base',base);
+  for (const [k,v] of Object.entries({'s-date':'2026-01-03','s-to':'ana','s-kasa':'8','s-note':'','t-date':'2026-01-04','t-amt':'100','t-type':'cash','t-note':''})) b.nodes['#'+k] = {value:v};
+  b.v.submitS(); b.v.submitT();
+  assert.equal((b.api.state.shipments || []).length, 0);
+  assert.equal((b.api.state.tpay || []).length, 0);
+  assert.equal(b.store.get(key+'.base'),base);
+  assert.doesNotMatch(b.notices.join(' '),/kasa kaydedildi|ödeme kaydedildi/i);
+});
+
+test('Ana kayıt henüz gelmediyse diğer alıcı hazır olsa da eksik yedek indirilmez', async () => {
+  const b = await boot({cloud:true}); b.ayri([]);
+  await b.v.exportBackup();
+  assert.equal(b.downloads.length, 0);
+  assert.match(b.notices.join(' '),/Bulut kayıtları/);
+});
+
+test('Excel yedi sayfada sezon gösterir ve diğer alıcıya tahmini sezon atamaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.ayriKayit = [inv('A1','2026-02-01',[{qty:10,price:20}],180)];
+  S.tpay = [{id:'t1',date:'2026-02-02',amount:10,type:'cash'}];
+  b.v.setAyri();
+  const xml = new TextDecoder().decode(await b.v.buildXlsx().arrayBuffer());
+  assert.equal((xml.match(/>Sezon</g) || []).length, 7);
+  assert.match(xml,/Belirtilmemiş/);
+  assert.equal(S.tpay[0].season,undefined);
 });
