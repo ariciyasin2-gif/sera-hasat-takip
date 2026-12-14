@@ -1,5 +1,12 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 22
+
+- Gmail köprü kodu, adresi ve anahtarı bu güncellemeyle değişmez. Yeniden kurulum gerekmez.
+- Güvenli eşitleme yapılamazsa kayıtlar bu telefonda bekler.
+- İkinci alıcının faturaları yüklenmeden tam yedek oluşturulmaz. Eksik işaretli yedekler geri yüklenmez.
+- Yeni faturalarda net tutar hasatlara paylaştırılır. İkinci alıcıların hesapları ayrı tutulur. Kasa eşleştirme ve geri alma işlemleri düzeltildi.
+
 ## Aralık 2026 · Eski sezon, çekler, kasalar ve köprü için düzeltmeler
 
 - Uygulama artık kapattığın eski sezonda açılmıyor; açılınca güncel sezona geçiyor. Eski sezona bakarken yeni kayıt girersen önce "Bu eski sezona eklensin mi?" diye soruyor.

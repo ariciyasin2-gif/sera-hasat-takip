@@ -17,13 +17,13 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
   .replace(/^render\(\);\s*$/m, `
     render = () => {};
-    window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, canonical, get base(){return seenRaw},
+    window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, canonical, buildXlsx, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
     window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
-                      fail = '', cloud = false, withGet = false, transactions = true, lease = null } = {}) {
+                      fail = '', cloud = false, withGet = false, transactions = true, lease = null, now = () => Date.now() } = {}) {
   const events = {}, nodes = {}, notices = [], writes = [], downloads = [];
   const node = () => ({ classList: { add: noop, remove: noop, toggle: noop }, style: {},
     append: noop, remove: noop, setAttribute: noop, addEventListener: noop, querySelector: node });
@@ -52,12 +52,12 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
       onSnapshot: fn => { if (p === 'state/main') listen = fn; },
       set: async data => { if (dbFail === 'db:' + p.split('/')[0]) throw new Error('yazılamadı'); writes.push({ p, data }); docs.set(p, JSON.parse(JSON.stringify(data))); },
       ...(withGet ? { get: async () => ({ exists: docs.has(p), data: () => JSON.parse(JSON.stringify(docs.get(p))) }) } : {}),
-      ...(lease ? { acquire: async o => { calls.push({ tool: 'acquire', args: o, p }); return { acquired: lease() }; } } : {})
+      ...(lease ? { acquire: async o => { calls.push({ tool: 'acquire', args: o, p }); const got = await lease(); return got && typeof got === 'object' ? got : { acquired: got }; } } : {})
     }),
     collection: n => ({ onSnapshot: (fn, err) => { if (n === 'ayri') { ayriListen = fn; ayriError = err; } } }),
     callTool: async (srv, tool, args) => { calls.push({ tool, args }); return { payload: { id: 'x', files: [{ id: 'f' }] } }; }
   };
-  const window = { SEED: state('seed'), addEventListener: noop };
+  const window = { SEED: state('seed'), addEventListener: noop, confirm: () => true };
   if (cloud) window.claude = { use: async () => db };
   const localStorage = {
     getItem: k => store.get(k) ?? null,
@@ -67,7 +67,8 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     },
     removeItem: k => store.delete(k)
   };
-  vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {}, btoa, TextEncoder,
+  class TestDate extends Date { static now() { return now(); } }
+  vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {}, Date: TestDate, btoa, TextEncoder,
     Blob, crypto: require('node:crypto').webcrypto, URL: { createObjectURL(blob) { downloads.push(blob); return 'blob:test'; } },
     setTimeout: noop, clearTimeout: noop, setInterval: noop, addEventListener: (k, fn) => { events[k] = fn; } },
     { filename: 'app.js' });
@@ -85,6 +86,146 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     }
   };
 }
+
+test('İki sekme birleştirmesi mevcut köprüyü karşı tarafla değiştirmez', async () => {
+  const raw = JSON.stringify({...state('local'), settings:{kopru:'https://script.google.com/macros/s/TEST/exec',kopruAnahtar:'TEST-KEY'}});
+  const a = await boot({raw}), b = await boot({store:a.store});
+  const other = JSON.parse(raw); other.settings = {};
+  a.store.set(key, JSON.stringify(other)); b.storageEvent();
+  assert.equal(b.api.state.settings.kopru, 'https://script.google.com/macros/s/TEST/exec');
+  assert.match(b.status(), /köprüsü korunuyor/i);
+});
+
+test('Lease API yoksa kilitsiz bulut yazımı yapılmaz', async () => {
+  const b = await synced({transactions:false, lease:null});
+  b.api.state.harvests.push({id:'A',season:'s1',kg:1}); b.api.save(); await tick();
+  assert.equal(ids(b.docs.get('state/main')), 'h1');
+  assert.match(b.status(), /kilit API/i);
+});
+
+test('Süresi geçmiş veya gecikerek tükenen lease yazımı engeller', async () => {
+  const expired = await synced({transactions:false, lease:() => ({acquired:true,expiresAt:Date.now()-1})});
+  expired.api.state.harvests.push({id:'A',season:'s1',kg:1}); expired.api.save(); await tick();
+  assert.equal(ids(expired.docs.get('state/main')), 'h1');
+  let time = Date.now();
+  const slow = await synced({transactions:false, now:() => time, lease:() => { time += 6100; return {acquired:true}; }});
+  slow.api.state.harvests.push({id:'B',season:'s1',kg:1}); slow.api.save(); await tick();
+  assert.equal(ids(slow.docs.get('state/main')), 'h1');
+});
+
+test('JSON ayriEksik uyarısı kayıt yüklemesini engeller', async () => {
+  const b = await boot();
+  assert.equal(await b.api.restoreState({...state('file'),ayriEksik:true},'test','Yüklendi'), false);
+  assert.equal(b.saved(), 'local');
+  assert.match(b.notices.join(' '), /eksik/i);
+});
+
+test('Bulut yedeği okuma API yoksa geri yükleme yapılmaz', async () => {
+  const b = await boot({cloud:true});
+  assert.equal(await b.api.restoreState(state('file'),'test','Yüklendi'), false);
+  assert.equal(b.saved(), 'local');
+  assert.match(b.notices.join(' '), /Güvenlik yedeği alınamadı/i);
+});
+
+test('Bulut yedeği doğrulaması tüm içeriği karşılaştırır', async () => {
+  const b = await boot();
+  b.api.state.ayriEksik = true;
+  assert.ok(b.api.verifiedBackup());
+  b.api.state.harvests[0].kg = 99;
+  assert.equal(JSON.parse(b.api.verifiedBackup()).harvests[0].kg, 99);
+});
+
+test('Hızlı geri al ve silme kaydı yazılamazsa bellekteki durum korunur', async () => {
+  const b = await boot({fail:key}), original = JSON.stringify(b.api.state);
+  b.v.remove('h','local');
+  assert.equal(JSON.stringify(b.api.state), original);
+  const gone = {...state('gone').harvests[0]};
+  b.api.state = {...state('local'),harvests:[],trash:[{t:'h',at:'t1',item:gone}]};
+  const deleted = JSON.stringify(b.api.state);
+  assert.equal(b.v.undoRemoved('h',gone,'t1',0), false);
+  assert.equal(JSON.stringify(b.api.state), deleted);
+});
+
+test('Giden kasa silme ve çek tahsil işlemleri yazma hatasında rollback yapar', async () => {
+  const b = await boot({fail:key});
+  const ship = {id:'ship',season:'s1',date:'2026-01-01',kasa:3,to:'ana'};
+  const pay = {id:'pay',season:'s1',date:'2026-01-01',type:'cheque',status:'pending',amount:10};
+  b.api.state.shipments=[ship]; b.api.state.payments=[pay];
+  const before = JSON.stringify(b.api.state);
+  assert.equal(b.v.deleteShip('ship'), false);
+  assert.equal(JSON.stringify(b.api.state), before);
+  assert.equal(b.v.collectPayment('pay'), false);
+  assert.equal(JSON.stringify(b.api.state), before);
+  assert.equal(b.v.undoCollected({...pay,status:'collected'}), false);
+  assert.equal(JSON.stringify(b.api.state), before);
+});
+
+test('Silinenler listesi sıra değişince eski satır yerine başka kaydı getirmez', async () => {
+  const b = await boot();
+  const one={t:'e',at:'one',item:{id:'e1',date:'2026-01-01'}}, two={t:'e',at:'two',item:{id:'e2',date:'2026-01-02'}};
+  b.api.state.trash=[one,two];
+  b.api.state.trash.shift();
+  assert.equal(b.v.restoreTrash(one.t,one.at,one.item.id), false);
+  assert.equal(b.api.state.expenses.length, 0);
+  assert.equal(b.api.state.trash[0].item.id,'e2');
+});
+
+test('Bulut köprüsü değişmez; kurulum ve çevrimdışı onaylı yeni çift çalışır, eski anahtar taşınmaz', async () => {
+  const b = await boot();
+  const values = { 'k-kes':'12.8','k-don':'','k-hvkn':'','k-avkn':'','k-gfrom':'','k-ggun':'','k-kopru':'https://script.google.com/macros/s/NEW/exec','k-kanahtar':'0123456789abcdef','k-ad':'','k-urun':'','k-halci':'','k-area':'','k-ayri':'','k-gkonu':'' };
+  const root={querySelector(q){return {value:values[q.slice(1)] || ''};}};
+  assert.equal(b.v.ayarOku(root), '');
+  b.api.state={...state('local'),settings:{kopru:'https://script.google.com/macros/s/OLD/exec',kopruAnahtar:'abcdef0123456789'}};
+  values['k-kanahtar']='abcdef0123456789';
+  assert.match(b.v.ayarOku(root),/yeni bir anahtar/i);
+  values['k-kanahtar']='0123456789abcdef';
+  assert.equal(b.v.ayarOku(root),'');
+  assert.equal(b.api.state.settings.kopru,'https://script.google.com/macros/s/NEW/exec');
+  b.api.state={...state('local'),settings:{kopru:'https://script.google.com/macros/s/OLD/exec',kopruAnahtar:'abcdef0123456789'}};
+  b.v.cloud={...state('cloud'),settings:{kopru:'https://script.google.com/macros/s/OLD/exec',kopruAnahtar:'abcdef0123456789'}};
+  values['k-kanahtar']='0123456789abcdef';
+  assert.match(b.v.ayarOku(root),/korunuyor/i);
+  assert.equal(b.api.state.settings.kopru,'https://script.google.com/macros/s/OLD/exec');
+  b.v.cloud=null; values['k-kopru']=''; values['k-kanahtar']='abcdef0123456789';
+  assert.equal(b.v.ayarOku(root),''); // Köprü kapatma mevcut onay davranışını korur.
+});
+
+test('Geçersiz fatura tutarı veya fiyatı kayıtlı hasadı değiştirmez', async () => {
+  for (const change of [x => {x.payable=null;}, x => {x.payable='???';}, x => {x.lines[0].price=null;}]) {
+    const b=await boot(), S=b.api.state;
+    Object.assign(S.harvests[0],{price:20,net:180});
+    const before=JSON.stringify(S), raw=inv('BAD','2026-03-02',[{qty:10,price:20}],180);
+    change(raw);
+    assert.equal(b.api.importInvoice(raw),false);
+    assert.equal(JSON.stringify(S),before);
+  }
+});
+
+test('Açık sezon yoksa fatura kapalı sezona aktarılamaz', async () => {
+  const b=await boot(), S=b.api.state;
+  S.seasons=[{id:'s0',name:'Arşiv',closed:'2026-01-01'}]; S.active='s0';
+  const before=JSON.stringify(S);
+  assert.equal(b.api.importInvoice(inv('CLOSED','2026-03-02',[{qty:10,price:20}],180)),false);
+  assert.equal(JSON.stringify(S),before);
+});
+
+test('Virgüllü fatura değerleri kopyada normalize edilerek doğru tutarla aktarılır', async () => {
+  const b=await boot(), raw=inv('COMMA','2026-03-02',[{qty:10,price:2.5}],22.5);
+  raw.gross='25,00'; raw.payable='22,50'; raw.lines[0].qty='10,00'; raw.lines[0].price='2,50'; raw.lines[0].amount='25,00';
+  assert.equal(b.api.importInvoice(raw),true);
+  assert.equal(b.api.state.harvests.at(-1).price,2.5);
+  assert.equal(b.api.state.harvests.at(-1).net,22.5);
+  assert.equal(raw.lines[0].price,'2,50'); // Kaynaktaki fatura nesnesi değiştirilmez.
+});
+
+test('Kısmi fatura eşleşmesinde gross geçersizse mevcut net korunur', async () => {
+  const b=await boot(), S=b.api.state;
+  S.settings={urun:'kabak'}; Object.assign(S.harvests[0],{kg:10,price:20,net:180});
+  const before=JSON.stringify(S), raw=inv('BAD-GROSS','2026-03-02',[{qty:10,price:20},{qty:1,price:5}],180);
+  raw.lines[1].item='Domates'; raw.gross='???';
+  assert.equal(b.api.importInvoice(raw),false);
+  assert.equal(JSON.stringify(S),before);
+});
 
 for (const raw of ['{broken', '{}', '', '{"seasons":[]}']) {
   test('Bozuk kayıt aynen korunur ve kurtarma ekranı açılır ' + JSON.stringify(raw), async () => {
@@ -548,6 +689,17 @@ test('Bulut kimliği aynı numaralı satıcıları ayırır ve eski UUID olmayan
   assert.notEqual(id({...a,uuid:'U'}),id({...a,uuid:'V'}));
 });
 
+test('VKN ve UUID olmayan aynı satıcı-numaralı farklı tarihli faturalar birleşirken ayrı kalır', async () => {
+  const b=await boot(), base=state('base'), mine=state('base'), theirs=state('base');
+  const invoice = date => ({no:'A-10',date,seller:'Aynı Satıcı',vkn:'',uuid:'',lines:[],gross:'100',payable:'90'});
+  mine.invoices=[invoice('2026-01-01')];
+  theirs.invoices=[invoice('2026-01-02')];
+  const m=b.api.merge3(base,mine,theirs);
+  assert.equal(m.clash.length,0);
+  assert.equal(m.data.invoices.length,2);
+  assert.equal(Array.from(m.data.invoices, i=>i.date).sort().join(','),'2026-01-01,2026-01-02');
+});
+
 async function conflictingTabs() {
   const a=await boot(), b=await boot({store:a.store});
   b.v.ui.edit={t:'h',id:'local'};
@@ -722,8 +874,7 @@ test('Birden çok hasada bağlanan faturanın gerçek neti hasatlara paylaştır
   const b = await boot(); const S = b.api.state;
   S.settings = { urun: 'kabak', kesinti: 12.8 };
   S.harvests = [{id:'a',season:'s1',date:'2026-03-01',kg:100,price:20,net:1744},{id:'c',season:'s1',date:'2026-03-02',kg:300,price:20,net:5232}];
-  S.invoices = [{...inv('F1','2026-03-03',[{qty:400,price:20}],7000), links:[{line:0,harvestIds:['a','c']}], left:[], added:null, season:'s1'}];
-  b.api.restoreMissing();
+  b.api.importInvoice(inv('F1','2026-03-03',[{qty:400,price:20}],7000));
   const n = S.harvests.map(h => h.net);
   assert.equal(n.join(), '1750,5250');
   assert.equal(S.harvests[0].netFrom, 'fatura');
@@ -788,4 +939,111 @@ test('Faturalı hasat silinince, silinenler listesi taşsa da faturadan geri ekl
   S.trash = [];
   assert.equal(b.api.restoreMissing(), 0);
   assert.equal(S.harvests.length, 0);
+});
+
+test('İçe aktarılan iki fiyatlı faturada 40×9 ve 60×10 neti tam 900 olur', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [
+    {id:'a',season:'s1',date:'2026-03-01',kg:40,price:9,net:360},
+    {id:'b',season:'s1',date:'2026-03-01',kg:60,price:10,net:600}
+  ];
+  b.api.importInvoice(inv('F20','2026-03-02',[{qty:40,price:10},{qty:60,price:10}],900));
+  assert.equal(S.harvests.reduce((t,h)=>t+h.net,0), 900);
+  assert.deepEqual(S.harvests.map(h=>h.net), [360,540]);
+  b.api.restoreMissing();
+  assert.equal(S.harvests.reduce((t,h)=>t+h.net,0), 900);
+});
+
+test('Eski fatura bağlı netleri açılışta topluca değiştirilmez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', kesinti:12.8};
+  S.harvests = [{id:'a',season:'s1',kg:100,price:20,net:1744},{id:'b',season:'s1',kg:300,price:20,net:5232}];
+  S.invoices = [{...inv('F21','2026-03-03',[{qty:400,price:20}],7000),links:[{line:0,harvestIds:['a','b']}],left:[],added:null,season:'s1'}];
+  b.api.restoreMissing();
+  assert.deepEqual(S.harvests.map(h=>h.net), [1744,5232]);
+});
+
+test('Manuel kasa bağlantısında yanlış alıcı ve kap toplamını aşan seçim reddedilir', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.shipments = [{id:'too-many',season:'s1',date:'2026-03-01',kasa:11,to:'ana',skip:[],no:null}];
+  b.api.importInvoice(inv('F22','2026-03-02',[{qty:10,price:20}],180,{notes:['Toplam Kap : 10']}));
+  b.api.linkShip('too-many','F22');
+  assert.equal(S.shipments[0].no, null);
+  S.shipments.push({id:'wrong-party',season:'s1',date:'2026-03-01',kasa:1,to:'ayri',skip:[],no:null});
+  b.api.linkShip('wrong-party','F22');
+  assert.equal(S.shipments[1].no, null);
+});
+
+test('İkinci alıcı faturalari ad ve VKN ile ayrılır, kimliksiz eski kayıt korunur ve Excelde yer alır', async () => {
+  const b = await boot(), S = b.api.state;
+  const a = {...inv('AYNI','2026-03-02',[{qty:10,price:20}],180),uuid:null,vkn:null,seller:'Kooperatif A'};
+  const c = {...a,seller:'Kooperatif B'};
+  S.settings = {urun:'kabak',ayri:'Kooperatif'};
+  S.ayriKayit = [a,c];
+  b.v.setAyri([]);
+  assert.equal(b.api.sameInv(a,c), false);
+  assert.equal(b.api.ayriList.length, 2);
+  const bytes = new TextDecoder().decode(await b.v.buildXlsx().arrayBuffer());
+  assert.match(bytes, /AYNI/);
+  assert.match(bytes, /Kooperatif A/);
+  assert.match(bytes, /Kooperatif B/);
+});
+
+test('Aynı numara ve tarihte satıcısı belirsiz eski fatura tekrar hasat oluşturmaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak',halciVkn:'1'};
+  const old = {...inv('OLD2','2026-03-02',[{qty:10,price:20}],180),uuid:null,vkn:null,seller:''};
+  S.invoices = [old];
+  assert.equal(b.api.importInvoice(inv('OLD2','2026-03-02',[{qty:10,price:20}],180,{seller:'Halci'})), false);
+  assert.equal(S.harvests.length, 1);
+  assert.equal(b.api.sameInv(old,{...old,seller:'Başka alıcı'}), true); // Eski satıcı bilgisi yoksa güvenli biçimde mükerreri tut.
+  assert.match(b.notices.join(' '), /satıcı bilgisi olmayan eski fatura/i);
+});
+
+test('Üç satırlı net paylaştırmada kuruş farkı son satıra kalır, elle net korunur', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak',halciVkn:'1'};
+  S.harvests = [
+    {id:'a',season:'s1',date:'2026-03-01',kg:1,price:1,net:1,netTotal:1},
+    {id:'b',season:'s1',date:'2026-03-01',kg:2,price:.5,net:1},
+    {id:'c',season:'s1',date:'2026-03-01',kg:3,price:1/3,net:77,netFrom:'manual'}
+  ];
+  const raw = inv('F30','2026-03-02',[{qty:1,price:1},{qty:2,price:.5},{qty:3,price:1/3}],1);
+  raw.gross = '3'; raw.lines.forEach(l => l.amount = '1');
+  b.api.importInvoice(raw);
+  assert.deepEqual(S.harvests.map(h=>h.net), [0.33,0.33,77]);
+  assert.equal(S.harvests[0].netTotal,0.33);
+});
+
+test('İkinci alıcı A’dan B’ye geçince fatura, ödeme ve kasa listesi ayrılır', async () => {
+  const b = await boot(), S = b.api.state;
+  const a = {...inv('SAME-A','2026-03-03',[{qty:10,price:75}],750),vkn:'1111111111',seller:'Kooperatif A'};
+  const c = {...inv('SAME-B','2026-03-03',[{qty:10,price:100}],1000),vkn:'2222222222',seller:'Kooperatif B'};
+  S.settings = {urun:'kabak',ayri:'Kooperatif B',ayriVkn:'2222222222'};
+  S.ayriKayit = [a,c];
+  S.tpay = [
+    {id:'pa',date:'2026-03-04',amount:300,type:'cash',party:'Kooperatif A',partyVkn:'1111111111'},
+    {id:'pb',date:'2026-03-04',amount:100,type:'cash',party:'Kooperatif B',partyVkn:'2222222222'}
+  ];
+  S.shipments = [
+    {id:'sa',season:'s1',date:'2026-03-01',kasa:60,to:'ayri',toName:'Kooperatif A',toVkn:'1111111111',no:null},
+    {id:'sb',season:'s1',date:'2026-03-01',kasa:60,to:'ayri',toName:'Kooperatif B',toVkn:'2222222222',no:null},
+    {id:'legacy',season:'s1',date:'2026-03-01',kasa:60,to:'ayri',no:null}
+  ];
+  b.v.setAyri([]);
+  const bh = b.v.vAyri();
+  assert.match(bh,/900/); // 1,000 fatura − 100 ödeme
+  assert.doesNotMatch(bh,/1\.350|1\.450/);
+  assert.doesNotMatch(bh,/300/);
+  assert.equal(b.api.shipInvs(S.shipments[0]).length,0);
+  assert.equal(b.api.shipInvs(S.shipments[1]).map(x=>x.no).join(), 'SAME-B');
+  b.v.matchAyriShips();
+  assert.equal(S.shipments[2].no,null); // Kimliği belirsiz eski kasa otomatik bağlanmaz.
+  assert.equal(b.api.shipInvs(S.shipments[2]).map(x=>x.no).join(), 'SAME-B'); // Elle seçilebilir.
+  S.settings.ayri='Kooperatif A'; S.settings.ayriVkn='1111111111';
+  const ah = b.v.vAyri();
+  assert.match(ah,/450/); // 750 fatura − 300 ödeme
+  assert.doesNotMatch(ah,/1\.350|1\.450/);
 });
