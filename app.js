@@ -64,6 +64,8 @@ if (!S) {
 } else {
 // İlk kayıtta da karşılaştırma için, açılışta gerçekten okunan sürümü sakla.
 let seenRaw = raw ?? JSON.stringify(S);
+/* En son gerçekten kaydedilmiş (ya da okunmuş) hal. Telefona yazılamayan bir değişiklik ekranda ve toplamlarda kalmasın diye buna dönülür. */
+let okState = null;
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
 const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque'};
@@ -74,6 +76,7 @@ function toOpenSeason(x) {
   return false;
 }
 toOpenSeason(S);
+okState = JSON.stringify(S);
 
 if (!S.invoices) S.invoices = [];
 /* ---------- Ayarlar: her kullanıcı kendi ürününü, halcisini ve alıcısını yazar ---------- */
@@ -91,12 +94,14 @@ const KES = () => { const k = ST().kesinti; return k != null && k !== '' && Numb
 /* Faturalar ve otomatik eklenen hasatlar her zaman açık (güncel) sezona girer; eski bir sezona bakılıyor olsa bile */
 /* Kapanmış sezonun kayıtlarına otomatik eşleştirme dokunmaz */
 const closedS = id => { const x = (S.seasons || []).find(y => y.id === id); return !!(x && x.closed); };
-const openSeason = () => ((S.seasons || []).filter(x => !x.closed).slice(-1)[0] || season()).id;
+const openSeason = () => { const a = (S.seasons || []).find(x => x.id === S.active && !x.closed); return (a || (S.seasons || []).filter(x => !x.closed).slice(-1)[0] || season()).id; };
 const payShare = (amt, inv) => Number(inv.gross) > 0 ? r2(amt * Number(inv.payable) / Number(inv.gross)) : 0;
 const VKN = k => String(ST()[k] || '').replace(/\D/g, '');
 const norm = v => String(v || '').toLocaleUpperCase('tr-TR').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 const hasInvSeller = x => !!String(x && (x.vkn || x.seller) || '').trim();
 const invSeller = x => { const v = String(x && x.vkn || '').trim(); return v || (String(x && x.seller || '').trim() ? 'ad:' + norm(x.seller) : ''); };
+/* Ekrandaki düğmeler faturayı yalnız numarasıyla değil satıcı, UUID ve tarihle de tanır; farklı satıcıların aynı numaralı faturaları karışmaz. */
+const invKey = x => [invSeller(x), String(x && x.uuid || '').trim().toLowerCase(), String(x && x.no || '').trim(), String(x && x.date || '')].join('|');
 /* ---------- Kayıt: bu cihaz + Claude veritabanı ---------- */
 let db = null, cloud = 'yok', inflight = false, again = false, lastMsg = 'Kaydedildi', inbox = [], ready = false, deferred = false;
 const hm = () => { const d = new Date(); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
@@ -127,7 +132,7 @@ function resolveTab(baseText, localText, otherText, picks) {
     if (localStorage.getItem(KEY) !== otherText || canonical(lbkList().slice(0, 2)) !== canonical(copies)) return false;
     const next = JSON.stringify(merged.data);
     localStorage.setItem(KEY, next);
-    seenRaw = next; S = merged.data; tabWarning = ''; ui.edit = null;
+    seenRaw = okState = next; S = merged.data; tabWarning = ''; ui.edit = null;
     return true;
   } catch (e) { return false; }
 }
@@ -180,9 +185,9 @@ function tabMerge() {
 }
 function cache() {
   if (tabMerge() === false) return false;
-  try { const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = j; return true; } catch (e) {}
+  try { const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; } catch (e) {}
   /* Yer kalmadıysa önce eşitleme için tutulan bulut kopyası silinir; asıl kayıt her zaman önceliklidir */
-  try { localStorage.removeItem(KEY + '.base'); const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = j; return true; } catch (e) { return false; }
+  try { localStorage.removeItem(KEY + '.base'); const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; } catch (e) { return false; }
 }
 const lbkList = () => { try { return JSON.parse(localStorage.getItem(LBK)) || []; } catch (e) { return []; } };
 function lbkSave(path, data, why) {
@@ -444,7 +449,8 @@ async function resolveConflict(choice, remote, local) {
   } else next = choice === 'mine' ? JSON.parse(JSON.stringify(S)) : remote;
   /* Önce iki taraf da yedeklenir; yedek alınamazsa hiçbir şey değişmez */
   const t = Date.now();
-  if (!await bkSave('cakisma-' + t, S, 'Çakışma çözülmeden önce bu telefondaki hal') || !await bkSave('cakisma-bulut-' + t, remote, 'Çakışma çözülmeden önce buluttaki hal')) { toast('Güvenlik yedeği alınamadı. Kayıtlar değiştirilmedi.'); return false; }
+  /* İki taraf da yedeklenir ve yedekler geri okunup içerikleri karşılaştırılır; biri doğrulanamazsa seçim uygulanmaz */
+  if (!await bkSaveVerified('cakisma-' + t, S, 'Çakışma çözülmeden önce bu telefondaki hal') || !await bkSaveVerified('cakisma-bulut-' + t, remote, 'Çakışma çözülmeden önce buluttaki hal')) { toast('Güvenlik yedeği alınamadı ya da doğrulanamadı. Kayıtlar değiştirilmedi.'); return false; }
   if (!conflict || remote !== lastCloud || local !== canonical(S)) { toast('Kayıtlar bu arada değişti. Yeniden seç.'); return false; }
   if (!acceptCloud(next, true)) return false;
   setBase(remote); lastCloud = remote; clashes = [];
@@ -488,15 +494,19 @@ function holder() {
   return devId;
 }
 const UNSAFE_LEASE = {unsafeLease: true};
+let leaseFails = 0;
 async function leased(fn) {
   const lock = db.doc('meta/yazma');
   if (typeof lock.acquire !== 'function') return UNSAFE_LEASE;
   const started = Date.now(), ttl = 6000;
   let l = null;
-  try { l = await lock.acquire({holder: holder(), ttlMs: ttl}); } catch (e) { return UNSAFE_LEASE; }
+  /* Kilit geçici bir hatayla alınamazsa birkaç kez yeniden denenir; sürekli hata verirse kayıt bu cihazda bekler */
+  try { l = await lock.acquire({holder: holder(), ttlMs: ttl}); leaseFails = 0; } catch (e) { return ++leaseFails > 5 ? UNSAFE_LEASE : BUSY; }
   if (!l || l.acquired !== true) return BUSY;
-  const leaseUntil = Math.min(started + ttl, Number(l.expiresAt || l.leaseUntil || started + ttl));
-  if (!Number.isFinite(leaseUntil) || leaseUntil <= Date.now()) return BUSY;
+  /* Claude kilidin bitişini tarih metni olarak verir (RFC 3339). Telefonun saati sunucudan farklı olabileceği için
+     süre bu cihazın kendi saatiyle ölçülür: kilit istenmeden önceki an + süre. Böylece eşitleme yanlışlıkla durmaz. */
+  const leaseUntil = started + ttl;
+  if (leaseUntil <= Date.now()) return BUSY;
   let staged = null;
   const out = await fn({get: r => r.get(), set: (r, v) => { staged = [r, v]; }});
   if (Date.now() >= leaseUntil) return BUSY;
@@ -571,6 +581,9 @@ async function push() {
 function save(msg) {
   markPending();
   if (!cache()) {
+    /* Telefona yazılamadı: değişiklik geri alınır, toplamlarda ve listede kalmaz (form değerleri done() içinde korunur).
+       İki sekme çakışmasında geri alınmaz: o durumda kullanıcı iki sekmeyi karşılaştırıp seçer. */
+    if (!tabWarning && okState) { try { const back = JSON.parse(okState); if (validState(back)) { S = back; ayriSet(); } } catch (e) {} }
     const warning = tabWarning || 'Kaydedilemedi. Depolama iznini ve boş alanı kontrol edin. Sayfayı kapatmadan yedek indirin.';
     if (tabWarning) tabNotice(); else status(warning);
     toast(warning); return false;
@@ -598,8 +611,31 @@ function preserveBridge(previous, incoming) {
     incoming.settings = {...to, kopru:from.kopru, kopruAnahtar:from.kopruAnahtar};
   }
 }
+/* Yedek yüklenmeden önce içindeki kayıtlar tek tek kontrol edilir: uygulamayı açılmaz yapacak eksik bir kayıt varsa
+   yedek hiç yüklenmez, telefondaki kayıtlar aynen kalır. Sorun yoksa boş döner. */
+function restoreProblem(d) {
+  const obj = x => x && typeof x === 'object' && !Array.isArray(x), arr = a => a == null || Array.isArray(a);
+  const date = v => v == null || v === '' || (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}/.test(v));
+  const numOk = v => v == null || v === '' || Number.isFinite(Number(v));
+  if (!d.seasons.every(x => obj(x) && x.id)) return 'sezon';
+  const sid = new Set(d.seasons.map(x => x.id));
+  for (const h of d.harvests) if (!h.id || !date(h.date) || !numOk(h.kg) || !numOk(h.net) || !numOk(h.price) || !arr(h.lines) || (h.lines || []).some(l => !obj(l))) return 'hasat';
+  for (const k of ['expenses', 'payments', 'tpay']) for (const x of d[k] || []) if (!x.id || !date(x.date) || !numOk(x.amount) || !date(x.due)) return k === 'expenses' ? 'masraf' : 'tahsilat';
+  for (const x of d.shipments || []) if (!x.id || typeof x.date !== 'string' || !date(x.date) || !numOk(x.kasa) || !arr(x.skip)) return 'giden kasa';
+  for (const i of d.invoices || []) {
+    if (!i.no || typeof i.date !== 'string' || !date(i.date) || !Array.isArray(i.lines) || !i.lines.every(obj) || !arr(i.deductions) || (i.deductions || []).some(x => !obj(x)) || !arr(i.links) || !arr(i.left) || !arr(i.ship)) return 'fatura';
+    if ((i.links || []).some(L => !obj(L) || !Number.isInteger(L.line) || !i.lines[L.line] || !Array.isArray(L.harvestIds))) return 'fatura bağlantısı';
+    if ((i.left || []).some(k => !Number.isInteger(k) || !i.lines[k])) return 'fatura';
+  }
+  for (const i of [...(d.ayriKayit || []), ...(d.ornekAyri || [])]) if (!obj(i) || !i.no || !Array.isArray(i.lines) || !i.lines.every(obj) || !arr(i.deductions)) return 'diğer alıcı faturası';
+  for (const x of d.trash || []) if (!obj(x.item) || !x.t) return 'silinen kayıt';
+  if (![...d.harvests, ...d.expenses, ...d.payments].every(x => !x.season || sid.has(x.season))) return 'sezon';
+  return '';
+}
 async function restoreState(data, why, msg) {
   if (!validState(data)) { toast('Yedek geçersiz. Kayıtlar değiştirilmedi.'); return false; }
+  const bad = restoreProblem(data);
+  if (bad) { toast('Yedekte eksik ya da bozuk bir ' + bad + ' kaydı var. Yedek yüklenmedi; kayıtların aynen duruyor.'); return false; }
   if (data.ayriEksik) { toast('Bu JSON yedeğinde diğer alıcının faturaları eksik. Yedek yüklenmedi; tam yedeği alın.'); return false; }
   const next = JSON.parse(JSON.stringify(data));
   delete next.ayriEksik; delete next.ayriFaturalar;
@@ -640,7 +676,7 @@ function linkInvoice(inv) {
   let review = false;
   const cand = S.harvests.filter(h => !claimed.has(h.id) && !closedS(h.season) && h.date && days(inv.date, h.date) >= 0 && days(inv.date, h.date) <= 7);
   inv.lines.forEach((l, li) => {
-    if (!isUrun(l)) return;
+    if (!isUrun(l) || !(Number(l.qty) > 0)) return; /* 0 kg satır tabloya hasat olarak girmez */
     const q = Number(l.qty), p = Number(l.price), pool = cand.filter(h => !claimed.has(h.id) && h.price === p && (!h.kime || norm(h.kime) === norm(HALCI())));
     const matches = [];
     const combos = (arr, n, st = 0, acc = []) => { if (matches.length > 1) return; if (acc.length === n) { if (Math.abs(acc.reduce((t, h) => t + Number(h.kg), 0) - q) < 1e-6) matches.push(acc.slice()); return; } for (let i = st; i < arr.length && matches.length <= 1; i++) { acc.push(arr[i]); combos(arr, n, i + 1, acc); acc.pop(); } };
@@ -662,7 +698,7 @@ const SH = () => S.shipments || (S.shipments = []);
 const shipsOf = inv => (inv.ship || []).map(id => SH().find(s => s.id === id)).filter(Boolean);
 function attachShips(inv, to, hd) {
   const near = d => !hd || !hd.length || hd.some(x => Math.abs(days(d, x)) <= 1);
-  const w = SH().filter(s => s.to === to && (to !== 'ayri' || (shipmentIsCurrent(s) && (s.toVkn || s.linkVkn || s.toName || s.linkName))) && !s.no && !closedS(s.season) && s.date && !(s.skip || []).includes(inv.no) && days(inv.date, s.date) >= 1 && days(inv.date, s.date) <= 7 && near(s.date)).sort((a, b) => a.date.localeCompare(b.date));
+  const w = SH().filter(s => s.to === to && (to !== 'ayri' || (shipmentIsCurrent(s) && (s.toVkn || s.linkVkn || s.toName || s.linkName))) && !s.no && !closedS(s.season) && s.date && !(s.skip || []).includes(inv.no) && (!recVkn(s) || !recVkn(inv) || recVkn(s) === recVkn(inv)) && days(inv.date, s.date) >= 1 && days(inv.date, s.date) <= 7 && near(s.date)).sort((a, b) => a.date.localeCompare(b.date));
   const pick = shipPick(inv, w, hd);
   pick.forEach(s => { s.no = inv.no; s.linkVkn = inv.vkn || null; s.linkName = inv.seller || null; s.matched = stamp(); }); return pick.map(s => s.id);
 }
@@ -686,19 +722,19 @@ function shipPick(inv, w, hd) {
 }
 const shipInvs = s => (s.to === 'ana' ? S.invoices.filter(i => i.lines.some(isUrun)) : (shipmentIsCurrent(s) ? activeAyri() : [])).filter(i => {
   if (!i.date || !i.no || (s.skip || []).includes(i.no) || days(i.date, s.date) < 0 || days(i.date, s.date) > 10) return false;
-  if (s.to === 'ayri' && recVkn(s) && recVkn(i)) return recVkn(s) === recVkn(i);
+  if (recVkn(s) && recVkn(i)) return recVkn(s) === recVkn(i); // Kasanın gittiği halcinin VKN'si faturadakiyle aynı olmalı
   if (s.to === 'ayri' && recName(s) && recName(i)) return recName(s) === recName(i);
   return true;
 }).sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no));
-function linkShip(id, no) {
+function linkShip(id, key) {
   const s = SH().find(x => x.id === id); if (!s || s.no) return;
-  const candidates = shipInvs(s).filter(x => String(x.no) === String(no));
+  const candidates = shipInvs(s).filter(x => invKey(x) === key || (!String(key).includes('|') && String(x.no) === String(key)));
   if (candidates.length !== 1) return toast(candidates.length ? 'Aynı numaralı birden fazla fatura var; kasa bağlanmadı' : 'Bu fatura seçilen alıcıya veya kasaya uygun değil');
   const inv = candidates[0];
   const already = SH().filter(x => x.id !== id && x.to === s.to && String(x.no) === String(inv.no) &&
     (s.to !== 'ayri' || (recVkn(x) && recVkn(inv) ? recVkn(x) === recVkn(inv) : recName(x) && recName(inv) ? recName(x) === recName(inv) : true))).reduce((t, x) => t + Number(x.kasa), 0), kap = KAP(inv);
   if (kap > 0 && already + Number(s.kasa) > kap) return toast('Kasa sayısı faturadaki kap sayısını aşıyor; kasa bağlanmadı');
-  s.no = no; s.linkVkn = inv.vkn || null; s.linkName = inv.seller || null; s.matched = stamp();
+  const no = inv.no; s.no = no; s.linkVkn = inv.vkn || null; s.linkName = inv.seller || null; s.matched = stamp();
   if (s.to === 'ana') {
     if (inv) { inv.ship = [...new Set([...(inv.ship || []), id])];
       const ids = [...(inv.links || []).flatMap(L => L.harvestIds), ...(inv.added ? [inv.added] : [])];
@@ -709,7 +745,7 @@ function shipLinkDlg(id) {
   const s = SH().find(x => x.id === id); if (!s) return;
   const l = shipInvs(s);
   dialog(`<h3>Hangi faturanın kasası?</h3><p class="note" style="font-size:15px">${fd(s.date)} · ${num(s.kasa, 0)} kasa. Uygulama emin olamadığı için kendisi bağlamadı.</p>
-  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KAP(i) ? ' · ' + num(KAP(i), 0) + ' kap' : ''} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(i.no)}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
+  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KAP(i) ? ' · ' + num(KAP(i), 0) + ' kap' : ''} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(invKey(i))}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-pickinv]').forEach(b => b.onclick = () => { d.remove(); linkShip(id, b.dataset.pickinv); }));
 }
 function matchAyriShips() {
@@ -730,7 +766,11 @@ function harvestFromLines(inv, idx, net) {
     donum: DON() || null, area: AREA() || null, kime: ST().halci ? HALCI() : null, lines: ls, invoiceNo: inv.no, created, updated: created};
   S.harvests.push(h); return h.id;
 }
+/* importInvoice neden eklemediğini burada bırakır: 'bozuk' ve 'sezon' kullanıcıya gösterilir; fatura işlenmiş sayılmaz, sonraki kontrolde yeniden denenir. */
+let invWhy = '';
+const invRejected = () => invWhy === 'bozuk' || invWhy === 'sezon';
 function importInvoice(raw) {
+  invWhy = 'bozuk';
   if (!raw || !raw.no || !Array.isArray(raw.lines)) return false;
   const decimal = v => {
     if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
@@ -742,12 +782,16 @@ function importInvoice(raw) {
   if (!Number.isFinite(payable) || payable < 0 || !Number.isFinite(gross) || gross <= 0 || !raw.lines.length || !raw.lines.every(l => {
     if (!l || typeof l !== 'object') return false;
     const qty = decimal(l.qty), price = decimal(l.price), amount = decimal(l.amount);
-    return Number.isFinite(qty) && qty > 0 && Number.isFinite(price) && price > 0 && Number.isFinite(amount) && amount >= 0;
+    return Number.isFinite(qty) && qty >= 0 && Number.isFinite(price) && price >= 0 && Number.isFinite(amount) && amount >= 0; /* 0 kg ya da 0 TL satır (iade, bedelsiz) faturayı durdurmaz */
   })) return false;
-  if (!(S.seasons || []).some(s => s && !s.closed)) return false;
-  const duplicate = S.invoices.find(i => sameInv(i, raw)); if (duplicate) { warnLegacyDuplicate(duplicate, raw); return false; }
-  if (raw.vkn && VKN('halciVkn') && raw.vkn !== VKN('halciVkn')) return false;
   if (!/^\d{4}-\d{2}-\d{2}$/.test(raw.date || '')) return false; /* tarihsiz bozuk fatura eklenmez, diğerlerini de durdurmaz */
+  invWhy = 'cift';
+  const duplicate = S.invoices.find(i => sameInv(i, raw)); if (duplicate) { warnLegacyDuplicate(duplicate, raw); return false; }
+  invWhy = 'vkn';
+  if (raw.vkn && VKN('halciVkn') && raw.vkn !== VKN('halciVkn')) return false;
+  invWhy = 'sezon';
+  if (!(S.seasons || []).some(s => s && !s.closed)) return false;
+  invWhy = '';
   const inv = JSON.parse(JSON.stringify(raw));
   inv.payable = payable; inv.gross = gross;
   inv.lines.forEach(l => { l.qty = decimal(l.qty); l.price = decimal(l.price); l.amount = decimal(l.amount); });
@@ -776,38 +820,53 @@ function importInvoice(raw) {
     if (inv.ship.length && ln.length === 1) { const h = S.harvests.find(x => x.id === ln[0]); if (h && !h.kasa) { h.kasa = shipsOf(inv).reduce((t, s) => t + Number(s.kasa), 0); h.kasaFrom = 'ship'; } } }
   if (left.length && !links.length && !review) {
     const all = inv.lines.every(isUrun), net = all ? payable : payShare(left.reduce((t, k) => t + Number(inv.lines[k].amount), 0), inv);
-    inv.added = harvestFromLines(inv, left, net); inv.left = []; if (!all) inv.addedNetComputed = true;
+    inv.added = harvestFromLines(inv, left, net); inv.addedLines = left.slice(); inv.left = []; if (!all) inv.addedNetComputed = true;
   }
   S.invoices.push(inv); return true;
 }
 function restoreMissing() {
   const has = new Set(S.harvests.map(h => h.id)), del = new Set([...(S.trash || []).filter(x => x && x.t === 'h' && x.item).map(x => x.item.id), ...S.invoices.flatMap(i => i.deleted || [])]); let n = 0;
   const share = (inv, idx) => inv.lines.every(isUrun) && idx.length === inv.lines.length ? Number(inv.payable) : payShare(idx.reduce((t, k) => t + Number(inv.lines[k].amount), 0), inv);
+  let kapali = 0, sor = 0;
   S.invoices.forEach(inv => {
+    /* Kapalı sezonun faturasına dokunulmaz: eksik hasat kendiliğinden eklenmez, eski sezonun toplamı değişmez */
+    const sz = inv.season || invSeason(inv);
+    if (sz && closedS(sz)) {
+      if ((inv.links || []).some(L => L.harvestIds.every(x => !has.has(x) && !del.has(x))) || (inv.added && !has.has(inv.added) && !del.has(inv.added))) kapali++;
+      return;
+    }
     (inv.links || []).forEach(L => {
       if (L.harvestIds.every(x => has.has(x))) return;
       if (L.harvestIds.every(x => !has.has(x)) && !L.harvestIds.some(x => del.has(x)) && isUrun(inv.lines[L.line])) { const id = harvestFromLines(inv, [L.line], share(inv, [L.line])); L.harvestIds = [id]; has.add(id); n++; }
     });
     if (inv.added && !has.has(inv.added) && !del.has(inv.added)) {
-      const idx = inv.lines.map((l, i) => i).filter(i => isUrun(inv.lines[i]));
-      if (idx.length) { inv.added = harvestFromLines(inv, idx, share(inv, idx)); has.add(inv.added); n++; }
+      /* Sadece faturadan eklenmiş olan satırlar yeniden eklenir; elle girilmiş hasada bağlı satırlar ikinci kez sayılmaz.
+         Eski kayıtta hangi satırların eklendiği bilinmiyorsa ve faturanın bağlı satırları varsa kendiliğinden eklenmez:
+         eksik satırlar "Tabloya ekle" ile sorulur. */
+      const linked = new Set((inv.links || []).map(L => L.line)), free = inv.lines.map((l, i) => i).filter(i => isUrun(inv.lines[i]) && !linked.has(i));
+      const idx = Array.isArray(inv.addedLines) ? inv.addedLines.filter(k => inv.lines[k] && isUrun(inv.lines[k]) && !linked.has(k)) : linked.size ? null : free;
+      if (idx === null) { inv.added = null; inv.left = free; sor++; }
+      else if (idx.length) { inv.added = harvestFromLines(inv, idx, share(inv, idx)); inv.addedLines = idx; has.add(inv.added); n++; }
     }
   });
   let f = 0; S.invoices.forEach(inv => { if ((inv.ship || []).length) { const k = inv.ship.filter(id => { const x = SH().find(s => s.id === id); return x && x.no === inv.no; }); if (k.length !== inv.ship.length) { inv.ship = k; f++; } } });
   S.harvests.forEach(h => { if ((h.season === S.active || !h.season) && !closedS(h.season)) { if (!(Number(h.donum) > 0) && DON() > 0) { h.donum = DON(); f++; } if (!h.area && AREA()) { h.area = AREA(); f++; } } });
   if (n) { const saved = save(n + ' faturalı hasat yeniden eklendi'); soft(); if (saved) toast(n + ' hasat satırı faturadan yeniden eklendi'); }
-  else if (f) { save('Kayıtlar faturaya göre güncellendi'); soft(); }
+  else if (f || sor) { save('Kayıtlar faturaya göre güncellendi'); soft(); }
+  if (sor) toast(sor + ' faturanın eksik satırı var; Hasat sayfasında "Tabloya ekle" ile ekleyebilirsin');
+  if (kapali) status(kapali + ' eski (kapalı) sezon faturasının hasadı eksik; eski sezona dokunulmadı');
   return n;
 }
 function invRows(inv) {
   const has = new Set(S.harvests.map(h => h.id)), ids = [...(inv.links || []).flatMap(L => L.harvestIds), ...(inv.added ? [inv.added] : [])];
-  const ur = inv.lines.filter(isUrun);
+  const ur = inv.lines.filter(l => isUrun(l) && Number(l.qty) > 0);
   return {kg: ur.reduce((t, l) => t + Number(l.qty), 0), ok: ids.length > 0 && ids.every(x => has.has(x)) && !(inv.left || []).some(k => isUrun(inv.lines[k])), any: ur.length > 0};
 }
 function importInbox() {
   if (!ready) return;
   const fresh = inbox.filter(x => x && x.no && !S.invoices.some(i => sameInv(i, x))).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
-  let n = 0; fresh.forEach(x => { try { if (importInvoice(x)) n++; } catch (e) {} });
+  let n = 0, rej = 0; fresh.forEach(x => { try { if (importInvoice(x)) n++; else if (invRejected()) rej++; } catch (e) { rej++; } });
+  gm.rej = rej;
   if (n) { const saved = save(n + ' yeni fatura tabloya eklendi'); soft(); if (saved) toast(n + ' yeni fatura eklendi'); }
 }
 const isUrun = l => { const u = norm(URUN()); return !u || norm(l && l.item).includes(u); };
@@ -905,9 +964,16 @@ function gmMsg(e) {
 }
 /* ---------- Gmail köprüsü: Claude olmadan, kişinin kendi Google hesabında çalışan küçük kod ---------- */
 const KOPRU = () => String(ST().kopru || '').trim();
+/* Kayıtlı anahtar hiç değiştirilmez. Anahtar yoksa (ilk kurulum) yenisi oluşturulur; ancak telefona kaydedildiği
+   ve geri okunup doğrulandığı zaman döner. Kaydedilemezse boş döner ve kod kopyalanmaz. */
 function kopruAnahtar() {
-  if (!ST().kopruAnahtar) { const a = new Uint8Array(18); crypto.getRandomValues(a); ST().kopruAnahtar = [...a].map(x => x.toString(16).padStart(2, '0')).join(''); save('Köprü anahtarı oluşturuldu'); }
-  return ST().kopruAnahtar;
+  if (ST().kopruAnahtar) return ST().kopruAnahtar;
+  const a = new Uint8Array(18); crypto.getRandomValues(a); const k = [...a].map(x => x.toString(16).padStart(2, '0')).join('');
+  ST().kopruAnahtar = k;
+  const drop = () => { if (ST().kopruAnahtar === k) delete ST().kopruAnahtar; return ''; };
+  if (!save('Köprü anahtarı oluşturuldu')) return drop();
+  try { if ((JSON.parse(localStorage.getItem(KEY)).settings || {}).kopruAnahtar !== k) return drop(); } catch (e) { return drop(); }
+  return k;
 }
 const kopruKod = () => `// Sera Hasat Takip · Gmail köprüsü ve Drive yedeği
 // Bu kod SENİN Google hesabında çalışır. Anahtarı bilmeyen kullanamaz.
@@ -955,6 +1021,7 @@ function cevap(o) {
 }
 `;
 async function kopruKopyala() {
+  if (!kopruAnahtar()) { toast('Köprü anahtarı telefona kaydedilemedi; kod kopyalanmadı. Boş alanı kontrol edip yeniden dene.'); return; }
   const kod = kopruKod();
   try { await navigator.clipboard.writeText(kod); toast('Köprü kodu kopyalandı'); return; } catch (e) {}
   const d = document.createElement('div'); d.className = 'dlg';
@@ -972,7 +1039,7 @@ async function kopruCheck(manual) {
   if (!manual && mem.last && Date.now() - mem.last < 30 * 60e3) { gm.at = mem.last; return; }
   if (!manual && navigator.onLine === false) return;
   gm.busy = true; gm.state = 'Gmail kontrol ediliyor…'; soft();
-  let added = 0, tAdded = 0;
+  let added = 0, tAdded = 0, rej = 0;
   try {
     const atla = ''; /* dosya adına göre atlama yok: başka firmanın aynı numaralı faturası atlanmasın; tekrarlar aşağıda ayıklanır */
     const r = await fetch(u + (u.includes('?') ? '&' : '?') + new URLSearchParams({anahtar: ST().kopruAnahtar || '', q: GQ(), atla}), {redirect: 'follow'});
@@ -984,12 +1051,12 @@ async function kopruCheck(manual) {
       if (!raw || !raw.no || !Array.isArray(raw.lines)) continue;
       const col = hv && raw.vkn === hv ? 'ana' : av && raw.vkn === av ? 'ayri' : null; if (!col || known(raw, col)) continue;
       raw.messageId = f.id; raw.source = 'gmail-kopru';
-      if (col === 'ana') { try { if (importInvoice(raw)) added++; } catch (e) {} }
+      if (col === 'ana') { try { if (importInvoice(raw)) added++; else if (invRejected()) rej++; } catch (e) { rej++; } }
       else { (S.ayriKayit || (S.ayriKayit = [])).push(raw); ayriSet(); tAdded++; }
     }
     if (added || tAdded) { if (!save((added + tAdded) + ' fatura Gmail\'den alındı')) { gm.busy = false; gm.state = 'Faturalar kaydedilemedi'; soft(); return; } toast((added + tAdded) + ' yeni fatura eklendi'); }
     restoreMissing(); if (tAdded) matchAyriShips();
-    mem.last = Date.now(); gmSave(mem); gm.at = mem.last;
+    mem.last = Date.now(); gmSave(mem); gm.at = mem.last; gm.rej = rej;
     gm.state = (tAdded ? tAdded + ' ' + AYRI() + ' faturası ayrı sayfaya alındı · ' : '') + (added ? added + ' yeni fatura Gmail\'den alındı' : 'Gmail kontrol edildi · yeni fatura yok');
   } catch (e) {
     const k = e && e.k;
@@ -1120,11 +1187,11 @@ addEventListener('storage', e => {
     const o = seenRaw ? JSON.parse(seenRaw) : null;
     if (o && validState(o) && canonical(o) !== canonical(S)) {
       if (tabMerge() === false) { if (tabWarning) tabNotice(); else status('Diğer sekmenin kayıtları okunamadı.'); return; }
-      if (canonical(S) === canonical(d)) seenRaw = e.newValue;
+      if (canonical(S) === canonical(d)) seenRaw = okState = e.newValue;
       else if (!cache()) { status(tabWarning || 'Birleşen kayıtlar kaydedilemedi.'); return; }
     } else {
       if (bridgeChanged(S, d)) { status(bridgeWarning); return; }
-      S = d; seenRaw = e.newValue;
+      S = d; seenRaw = okState = e.newValue;
     }
     if (!S.invoices) S.invoices = []; ayriSet(); soft();
   } catch (x) {}
@@ -1235,18 +1302,19 @@ function shipCard() {
 }
 function unShip(id) {
   const s = SH().find(x => x.id === id); if (!s || !s.no) return;
-  const no = s.no, inv = S.invoices.find(i => i.no === no), back = JSON.parse(JSON.stringify({s, inv: inv || null, hs: S.harvests.filter(h => inv && (h.id === inv.added || (inv.links || []).some(L => L.harvestIds.includes(h.id))))}));
+  const no = s.no, inv = S.invoices.find(i => (i.ship || []).includes(id)) || S.invoices.find(i => i.no === no && (!s.linkVkn || !i.vkn || i.vkn === s.linkVkn)), before = stateCopy(), back = JSON.parse(JSON.stringify({s, inv: inv || null, hs: S.harvests.filter(h => inv && (h.id === inv.added || (inv.links || []).some(L => L.harvestIds.includes(h.id))))}));
   s.skip = [...new Set([...(s.skip || []), no])]; s.no = null; s.matched = null;
   if (inv) { inv.ship = (inv.ship || []).filter(x => x !== id);
     back.hs.forEach(o => { const h = S.harvests.find(x => x.id === o.id); if (!h) return;
       if (h.kasaFrom === 'ship') { const k = shipsOf(inv).reduce((t, x) => t + Number(x.kasa), 0); h.kasa = k || null; if (!k) delete h.kasaFrom; }
       if (h.dateFrom === 'ship' && !(inv.ship || []).length) { h.date = inv.date; delete h.dateFrom; } h.updated = stamp(); }); }
-  const saved = save('Giden kasa faturadan ayrıldı'); render();
-  if (saved) toast(num(s.kasa, 0) + ' kasa faturadan ayrıldı · kendi faturası bekleniyor', () => {
+  if (!saveRollback(before, 'Giden kasa faturadan ayrıldı')) return;
+  toast(num(s.kasa, 0) + ' kasa faturadan ayrıldı · kendi faturası bekleniyor', () => {
+    const prev = stateCopy();
     const i = SH().findIndex(x => x.id === id); if (i >= 0) SH()[i] = back.s;
-    if (back.inv) { const j = S.invoices.findIndex(x => x.no === back.inv.no); if (j >= 0) S.invoices[j] = back.inv; }
+    if (back.inv) { const j = S.invoices.findIndex(x => invKey(x) === invKey(back.inv)); if (j >= 0) S.invoices[j] = back.inv; }
     back.hs.forEach(o => { const j = S.harvests.findIndex(x => x.id === o.id); if (j >= 0) S.harvests[j] = o; });
-    save('Geri alındı'); render(); });
+    return saveRollback(prev, 'Geri alındı'); });
 }
 function submitS() {
   const date = $('#s-date').value, k = parse($('#s-kasa').value);
@@ -1283,6 +1351,8 @@ function submitH() {
       const keep = (x.kg === kg && x.price === price) || (price == null && !x.price && Number(x.net) > 0);
       Object.assign(x, {kg, price, net: keep ? x.net : net});
     }
+    if (x.date !== date) delete x.dateFrom;
+    if ((Number(x.kasa) || null) !== kasa) delete x.kasaFrom;
     Object.assign(x, {date, area, kime, donum, kasa, updated: stamp()}); }
   else S.harvests.push({id: uid(), season: S.active, date, kg, price, net, area, kime, donum, kasa, created: stamp(), updated: stamp()});
   done(ui.edit ? 'Hasat güncellendi' : 'Hasat kaydedildi');
@@ -1373,7 +1443,9 @@ function submitP() {
 /* ---------- Sezonlar ---------- */
 function vSezon() {
   const cur = season(), open = S.seasons.find(s => !s.closed);
+  const opens = S.seasons.filter(s => !s.closed);
   return hero('Sezonlar', 'Her ekim döneminin hasadı, masrafı ve tahsilatı ayrı tutulur.') +
+  (opens.length > 1 ? `<div class="alert"><b>${opens.length} sezon aynı anda açık</b>${esc(opens.map(s => s.name).join(', '))}. İki telefonda aynı anda yeni sezon başlatılmış olabilir. Yeni kayıtlar şu an açık olan görüntülenen sezona girer.<div class="btns"><button class="sec" style="flex:1" data-act="season-merge">Açık sezonları birleştir</button></div></div>` : '') +
   `<section class="card"><h3>Görüntülenen sezon</h3>
     <label for="s-name">Sezon adı</label><input id="s-name" value="${esc(cur.name)}">
     <label for="s-start">Başlangıç</label><input type="date" id="s-start" value="${esc(cur.start || '')}">
@@ -1488,13 +1560,15 @@ function usualDed(i, list) {
 }
 const chkList = (list, kind) => list.map(i => ({i, p: checkInv(i, kind)})).filter(x => x.p.length);
 const SEEN = () => ST().chkSeen || (ST().chkSeen = []);
-const unseen = (list, kind) => chkList(list, kind).filter(x => !SEEN().includes(x.i.no));
+/* Eski sürümler uyarıyı yalnız fatura numarasıyla kapatırdı; o kayıtlar da geçerli sayılır. */
+const seenInv = i => SEEN().includes(invKey(i)) || SEEN().includes(i.no);
+const unseen = (list, kind) => chkList(list, kind).filter(x => !seenInv(x.i));
 function chkCard(list, kind) {
   if (!list.length) return '';
   const bad = unseen(list, kind), old = chkList(list, kind).length - bad.length;
   return `<section class="card"><div class="hd"><h3>Kesinti kontrolü</h3><span style="color:${bad.length ? 'var(--red)' : 'var(--gt)'};font-weight:700">${bad.length ? bad.length + ' faturada fark' : old ? '✓ Kontrol edildi' : '✓ Hepsi doğru'}</span></div>
   <p class="sub" style="color:var(--mut);margin:6px 0 0">${list.length} faturada ${KURAL}.${old ? ` Daha önce gördüğün ${old} fark listede "kesinti farkı" diye işaretli; faturaya dokununca açılır.` : ''}</p>
-  ${bad.length ? `<ul class="list" style="margin-top:8px">${bad.map(x => `<li><button class="it" data-chk="${kind}:${esc(x.i.no)}">${dtile(x.i.date)}<div class="lm"><b style="color:var(--red)">${esc(x.i.no)}</b><span>${x.p.join('<br>')}</span></div></button><button class="sec" style="min-height:44px;font-size:14px" data-chkok="${esc(x.i.no)}">Tamam</button></li>`).join('')}</ul>` : ''}</section>`;
+  ${bad.length ? `<ul class="list" style="margin-top:8px">${bad.map(x => `<li><button class="it" data-chk="${kind}:${esc(invKey(x.i))}">${dtile(x.i.date)}<div class="lm"><b style="color:var(--red)">${esc(x.i.no)}</b><span>${x.p.join('<br>')}</span></div></button><button class="sec" style="min-height:44px;font-size:14px" data-chkok="${esc(invKey(x.i))}">Tamam</button></li>`).join('')}</ul>` : ''}</section>`;
 }
 /* "ayriEksik" yalnızca o anki yedeğin işaretidir; kayıtlara girmez. Eski bir yedekten kayda geçmişse burada atılır, Drive yedeğini durdurmaz. */
 const fullBackup = () => { const {ayriEksik, ...rest} = S; return JSON.stringify({...rest, ayriFaturalar: ayriDb, ...(ayriErr && !tReady ? {ayriEksik: true} : {})}, null, 1); };
@@ -1599,10 +1673,10 @@ function bkBanner() {
   return `<div class="alert" style="display:flex;gap:10px;align-items:center;background:var(--g2);color:inherit"><div style="flex:1"><b style="display:block">Telefona da yedek al</b>${n === null ? (db ? 'Kayıtlar bulutta ve her gün otomatik yedekleniyor. Ek güvence için haftada bir telefona da bir kopya al.' : 'Kayıtlar sadece bu telefonda duruyor. Telefon değişir ya da bozulursa kaybolmasın diye haftada bir yedek al.') : 'Son telefon yedeği ' + n + ' gün önce alındı.'}</div><div style="display:flex;flex-direction:column;gap:6px"><button class="pri" style="min-height:40px;font-size:14px" data-act="export">Yedek al</button><button class="sec" style="min-height:36px;font-size:13px" data-act="snooze">Sonra</button></div></div>`;
 }
 function chkBanner() {
-  const bad = [...unseen(S.invoices.filter(inSeason), 'ana').map(x => ({...x, k: 'ana'})), ...unseen(ayri, 'ayri').map(x => ({...x, k: 'ayri'}))]; if (!bad.length) return '';
-  return bad.map(x => `<div class="alert" style="display:flex;gap:10px;align-items:center"><button style="flex:1;text-align:left;font:inherit;font-size:15px;color:inherit;background:none;border:0;padding:0;cursor:pointer" data-chk="${x.k}:${esc(x.i.no)}"><b style="display:block">${esc(x.k === 'ana' ? HALCI() : AYRI())} faturasında kesinti farkı · ${esc(x.i.no)}</b>${x.p.join(' · ')}</button><button class="sec" style="min-height:44px;font-size:14px;flex:none" data-chkok="${esc(x.i.no)}">Tamam</button></div>`).join('');
+  const bad = [...unseen(S.invoices.filter(inSeason), 'ana').map(x => ({...x, k: 'ana'})), ...unseen(activeAyri(), 'ayri').map(x => ({...x, k: 'ayri'}))]; if (!bad.length) return '';
+  return bad.map(x => `<div class="alert" style="display:flex;gap:10px;align-items:center"><button style="flex:1;text-align:left;font:inherit;font-size:15px;color:inherit;background:none;border:0;padding:0;cursor:pointer" data-chk="${x.k}:${esc(invKey(x.i))}"><b style="display:block">${esc(x.k === 'ana' ? HALCI() : AYRI())} faturasında kesinti farkı · ${esc(x.i.no)}</b>${x.p.join(' · ')}</button><button class="sec" style="min-height:44px;font-size:14px;flex:none" data-chkok="${esc(invKey(x.i))}">Tamam</button></div>`).join('');
 }
-function tDetail(no) { const i = activeAyri().find(x => x.no === no); if (i) invDlg(i, 'ayri'); }
+function tDetail(key) { const i = activeAyri().find(x => invKey(x) === key); if (i) invDlg(i, 'ayri'); }
 function invDlg(i, kind) {
   const P = checkInv(i, kind);
   const lr = (a, b) => `<tr><td>${a}</td><td class="r">${b}</td></tr>`;
@@ -1645,7 +1719,7 @@ function vAyri() {
   <p class="note" style="margin:0 2px 12px">${esc(AYRI())} faturaları ve ödemeleri ayrı tutulur; hasat tablosuna, ${esc(HALCI())} tahsilatına ve sezon toplamlarına eklenmez.</p>
   ${tpayCard(tp)}
   ${chkCard(l, 'ayri')}
-  <section class="card"><div class="hd"><h3>Faturalar</h3><span>${l.length} fatura</span></div>${l.length ? `<ul class="list">${l.map(i => `<li><button class="it" data-tinv="${esc(i.no)}">${dtile(i.date)}<div class="lm"><b>${esc(num(sum(i.lines, x => x.qty), 1))} kg${i.lines.length > 1 ? ' · ' + i.lines.length + ' satır' : i.lines.length ? ' × ' + TL(Number(i.lines[0].price), 0) : ''}</b><span>${esc([...new Set(i.lines.map(x => String(x.item || '').toLocaleLowerCase('tr-TR')))].join(', '))} · ${esc(i.no)}${checkInv(i, 'ayri').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div><div class="lv">${TL(Number(i.payable))}</div></button></li>`).join('')}</ul>` : `<p class="note">Henüz fatura yok. ${VKN('ayriVkn') ? 'Faturalar e-postaya geldikçe buraya kendiliğinden eklenir.' : 'Ayarlar\'a bu alıcının vergi numarasını yazarsan, uygulama Claude içinde açıldığında e-faturaları buraya kendiliğinden gelir.'}</p>`}</section>`;
+  <section class="card"><div class="hd"><h3>Faturalar</h3><span>${l.length} fatura</span></div>${l.length ? `<ul class="list">${l.map(i => `<li><button class="it" data-tinv="${esc(invKey(i))}">${dtile(i.date)}<div class="lm"><b>${esc(num(sum(i.lines, x => x.qty), 1))} kg${i.lines.length > 1 ? ' · ' + i.lines.length + ' satır' : i.lines.length ? ' × ' + TL(Number(i.lines[0].price), 0) : ''}</b><span>${esc([...new Set(i.lines.map(x => String(x.item || '').toLocaleLowerCase('tr-TR')))].join(', '))} · ${esc(i.no)}${checkInv(i, 'ayri').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div><div class="lv">${TL(Number(i.payable))}</div></button></li>`).join('')}</ul>` : `<p class="note">Henüz fatura yok. ${VKN('ayriVkn') ? 'Faturalar e-postaya geldikçe buraya kendiliğinden eklenir.' : 'Ayarlar\'a bu alıcının vergi numarasını yazarsan, uygulama Claude içinde açıldığında e-faturaları buraya kendiliğinden gelir.'}</p>`}</section>`;
 }
 
 /* ---------- Excel (.xlsx) dışa aktarma ---------- */
@@ -1687,10 +1761,14 @@ function xlsx(sheets) {
 }
 const n2 = v => v == null || v === '' ? null : Number(v);
 function buildXlsx() {
-  const t = totals(), h = [...t.h].sort((a, b) => (a.date || '').localeCompare(b.date || '') || (a.created || '').localeCompare(b.created || ''));
-  let run = 0;
+  /* Excel bütün sezonları alır; her sayfanın sonunda "Sezon" sütunu var, hasattaki net toplam her sezonda sıfırdan başlar. */
+  const so = id => { const k = S.seasons.findIndex(x => x.id === id); return k < 0 ? S.seasons.length : k; }, SZ = id => (S.seasons.find(x => x.id === id) || {}).name || null;
+  const bySeason = (a, b, sa, sb) => so(sa) - so(sb);
+  const t = {p: S.payments.slice(), e: S.expenses.slice().sort((a, b) => bySeason(a, b, a.season, b.season) || (a.date || '').localeCompare(b.date || ''))};
+  const h = [...S.harvests].sort((a, b) => bySeason(a, b, a.season, b.season) || (a.date || '').localeCompare(b.date || '') || (a.created || '').localeCompare(b.created || ''));
+  let run = 0, runS;
   const PT = {cash: 'Nakit / havale', cheque: 'Çek'};
-  const inv = S.invoices.filter(inSeason).sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no));
+  const inv = S.invoices.slice().sort((a, b) => bySeason(a, b, invSeason(a), invSeason(b)) || (a.date + a.no).localeCompare(b.date + b.no));
   const ded = (i, k) => { const d = i.deductions.filter(x => x.reason === k); return d.length ? sum(d, x => x.amount) : null; };
   const urunOnly = i => { const ls = i.lines.filter(isUrun); if (!ls.length) return null; if (ls.length === i.lines.length) return i;
     const kg = r2(sum(ls, l => Number(l.amount))), f = kg / Number(i.gross), dd = i.deductions.map(d => ({...d, amount: r2(Number(d.amount) * f)}));
@@ -1699,15 +1777,15 @@ function buildXlsx() {
   const invHead = ['Fatura tarihi', 'Fatura no', 'Ürün', 'Kg', 'Fiyat (TL/kg)', 'Satır tutarı (TL)', 'Brüt (TL)', 'Komisyon (TL)', 'Komisyon KDV (TL)', 'Stopaj (TL)', 'Diğer kesintiler (TL)', 'Net ödenecek (TL)'], invW = [14, 20, 26, 10, 14, 16, 14, 14, 16, 12, 18, 18];
   const used = new Set(), sn = n => { const b = String(n).replace(/[\[\]:*?\/\\]/g, ' ').trim().slice(0, 28) || 'Sayfa'; let x = b, k = 2; while (used.has(x.toLocaleLowerCase('tr-TR'))) x = b + ' ' + k++; used.add(x.toLocaleLowerCase('tr-TR')); return x; };
   const blob = xlsx([
-    {name: sn((URUN() || 'Ürün') + ' Hasat'), head: ['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)', 'Net toplam (TL)', 'Kime gitti', 'Sera / bölüm', 'Dönüm', 'Kg/dönüm', 'Kasa', 'Kayıt kimliği', 'Oluşturulma', 'Son güncelleme'], widths: [14, 12, 18, 18, 18, 18, 16, 10, 12, 10, 38, 28, 28],
-      rows: h.map(x => [x.date ? D(x.date) : null, n2(x.kg), n2(x.price), n2(x.net), r2(run += Number(x.net) || 0), x.kime || null, x.area || null, n2(x.donum), x.donum ? r2(x.kg / x.donum) : null, n2(x.kasa), x.id, x.created, x.updated])},
-    {name: sn('Alınan Çekler'), head: ['Alınma tarihi', 'Ödeme türü', 'Halci / firma', 'Tutar (TL)', 'Vade tarihi', 'Durum', 'Tahsil tarihi', 'Çek numarası', 'Banka', 'Açıklama'], widths: [14, 22, 24, 16, 14, 18, 14, 18, 22, 34],
-      rows: [...t.p].sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(x => [x.date ? D(x.date) : null, PT[x.type] || x.type, x.party, n2(x.amount), x.due ? D(x.due) : null, x.type === 'cash' ? 'Nakit' : PST[x.status] || x.status, x.collectedOn ? D(x.collectedOn) : null, x.no, x.bank, x.note])},
-    {name: sn('Masraf Kalemleri'), head: ['Tarih', 'Kategori', 'Açıklama', 'Miktar', 'Birim', 'Tutar (TL)', 'Üretim alanı', 'Kayıt kimliği'], widths: [14, 22, 40, 16, 14, 16, 24, 38],
-      rows: t.e.map(x => [x.date ? D(x.date) : null, x.cat, x.desc, n2(x.qty), x.unit, n2(x.amount), x.area, x.id])},
-    {name: sn(HALCI() + ' Faturaları'), head: [...invHead, 'Not'], widths: [...invW, 50], rows: invRowsX(inv.map(urunOnly).filter(Boolean))},
-    {name: sn('Giden Kasa'), head: ['Götürülen gün', 'Kasa', 'Kime', 'Alıcı VKN', 'Fatura no', 'Not'], widths: [14, 10, 24, 18, 22, 30],
-      rows: SH().filter(s => s.season === S.active).sort((a, b) => a.date.localeCompare(b.date)).map(s => [D(s.date), n2(s.kasa), s.to === 'ana' ? (s.toName || HALCI()) : (s.toName || s.linkName || 'Belirsiz'), s.toVkn || s.linkVkn || 'Belirsiz', s.no || 'Fatura bekleniyor', s.note])},
+    {name: sn((URUN() || 'Ürün') + ' Hasat'), head: ['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)', 'Net toplam (TL)', 'Kime gitti', 'Sera / bölüm', 'Dönüm', 'Kg/dönüm', 'Kasa', 'Kayıt kimliği', 'Oluşturulma', 'Son güncelleme', 'Sezon'], widths: [14, 12, 18, 18, 18, 18, 16, 10, 12, 10, 38, 28, 28, 20],
+      rows: h.map(x => { if (x.season !== runS) { runS = x.season; run = 0; } return [x.date ? D(x.date) : null, n2(x.kg), n2(x.price), n2(x.net), r2(run += Number(x.net) || 0), x.kime || null, x.area || null, n2(x.donum), x.donum ? r2(x.kg / x.donum) : null, n2(x.kasa), x.id, x.created, x.updated, SZ(x.season)]; })},
+    {name: sn('Alınan Çekler'), head: ['Alınma tarihi', 'Ödeme türü', 'Halci / firma', 'Tutar (TL)', 'Vade tarihi', 'Durum', 'Tahsil tarihi', 'Çek numarası', 'Banka', 'Açıklama', 'Sezon'], widths: [14, 22, 24, 16, 14, 18, 14, 18, 22, 34, 20],
+      rows: [...t.p].sort((a, b) => bySeason(a, b, a.season, b.season) || (a.date || '').localeCompare(b.date || '')).map(x => [x.date ? D(x.date) : null, PT[x.type] || x.type, x.party, n2(x.amount), x.due ? D(x.due) : null, x.type === 'cash' ? 'Nakit' : PST[x.status] || x.status, x.collectedOn ? D(x.collectedOn) : null, x.no, x.bank, x.note, SZ(x.season)])},
+    {name: sn('Masraf Kalemleri'), head: ['Tarih', 'Kategori', 'Açıklama', 'Miktar', 'Birim', 'Tutar (TL)', 'Üretim alanı', 'Kayıt kimliği', 'Sezon'], widths: [14, 22, 40, 16, 14, 16, 24, 38, 20],
+      rows: t.e.map(x => [x.date ? D(x.date) : null, x.cat, x.desc, n2(x.qty), x.unit, n2(x.amount), x.area, x.id, SZ(x.season)])},
+    {name: sn(HALCI() + ' Faturaları'), head: [...invHead, 'Not', 'Sezon'], widths: [...invW, 50, 20], rows: inv.map(urunOnly).filter(Boolean).flatMap(i => invRowsX([i]).map(r => [...r, SZ(invSeason(i))]))},
+    {name: sn('Giden Kasa'), head: ['Götürülen gün', 'Kasa', 'Kime', 'Alıcı VKN', 'Fatura no', 'Not', 'Sezon'], widths: [14, 10, 24, 18, 22, 30, 20],
+      rows: SH().slice().sort((a, b) => bySeason(a, b, a.season, b.season) || String(a.date || '').localeCompare(String(b.date || ''))).map(s => [s.date ? D(s.date) : null, n2(s.kasa), s.to === 'ana' ? (s.toName || HALCI()) : (s.toName || s.linkName || 'Belirsiz'), s.toVkn || s.linkVkn || 'Belirsiz', s.no || 'Fatura bekleniyor', s.note, SZ(s.season)])},
     ...(AYRI() || ayri.length || (S.tpay || []).length ? [{name: sn('Diğer alıcılar'), head: [...invHead, 'Not', 'Satıcı', 'VKN'], widths: [...invW, 50, 28, 18], rows: invRowsX([...ayri].sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no)), true)},
     {name: sn('Diğer alıcı ödemeleri'), head: ['Alınan gün', 'Alıcı', 'Alıcı VKN', 'Tutar (TL)', 'Nasıl', 'Çek vadesi', 'Not'], widths: [14, 24, 18, 16, 16, 14, 40],
       rows: [...(S.tpay || [])].sort((a, b) => (a.date || '').localeCompare(b.date || '')).map(x => [x.date ? D(x.date) : null, x.party || 'Belirsiz', x.partyVkn || 'Belirsiz', n2(x.amount), TPT[x.type] || x.type, x.due ? D(x.due) : null, x.note])}] : [])
@@ -1744,7 +1822,7 @@ function ayarAlan() {
   <label for="k-urun">Ne yetiştiriyorsun?</label><input id="k-urun" placeholder="Örn. kabak, domates, biber" value="${v('urun')}">
   <p class="note">Faturalarda bu ürünün satırları hasat tablosuna eklenir. Boş bırakırsan bütün satırlar eklenir.</p>
   <label for="k-halci">Malı verdiğin halci / komisyoncu</label><input id="k-halci" placeholder="Örn. 12 numara" value="${v('halci')}">
-  <div class="row2"><div><label for="k-kes">Halci kesintisi (%)</label><input id="k-kes" inputmode="decimal" value="${s.kesinti == null ? '12,8' : esc(num(s.kesinti, 1))}"></div>
+  <div class="row2"><div><label for="k-kes">Halci kesintisi (%)</label><input id="k-kes" inputmode="decimal" value="${s.kesinti == null ? '12,8' : esc(plain(s.kesinti))}"></div>
   <div><label for="k-don">Sera alanı (dönüm)</label><input id="k-don" inputmode="decimal" placeholder="İsteğe bağlı" value="${s.donum ? esc(plain(s.donum)) : ''}"></div></div>
   <p class="note">Kesinti, faturada brütten düşülenlerin toplam oranıdır (komisyon, KDV, stopaj…). Bilmiyorsan 12,8 ile başla, ilk faturan gelince düzeltirsin. Yeni hasatların net tutarı bu orana göre hesaplanır; eski kayıtlar değişmez.</p>
   <label for="k-area">Sera / bölüm adı</label><input id="k-area" placeholder="İsteğe bağlı, örn. 1. sera" value="${v('area')}">
@@ -1785,7 +1863,6 @@ function ayarOku(root) {
     const lockedKp = localKp || cloudKp, lockedKey = localKey || cloudKey;
     if (lockedKp && (kp !== lockedKp || (lockedKey && (ka || localKey) !== lockedKey))) return 'Buluttaki Gmail/Drive köprüsü korunuyor. Bu cihazda kayıtlı adresi ve anahtarı kullan; diğer ayarlar değiştirilmedi.';
   }
-  if (eskiKp && kp && kp !== eskiKp && (!ka || ka === eskiKa)) return 'Farklı köprü adresi için yeni bir anahtar yaz; mevcut anahtar bu adrese taşınmadı.';
   if (ka && eskiKa && ka !== eskiKa && !window.confirm('Köprü anahtarını değiştirmek istediğinizden emin misiniz? Anahtar Google\'daki köprü kodundakiyle aynı olmalı.')) return 'Mevcut köprü anahtarı korundu.';
   if (eskiKp && kp !== eskiKp && !window.confirm('Gmail ve Drive köprüsünü değiştirmek istediğinizden emin misiniz? Mevcut bağlantı ayarlarını korumak için iptal edin.')) return 'Mevcut köprü korundu.';
   Object.assign(ST(), {ad: g('k-ad'), urun: g('k-urun'), halci: g('k-halci'), kesinti: k, donum: dn > 0 ? dn : null, area: g('k-area'), halciVkn: hv, ayri: g('k-ayri'), ayriVkn: av, gmailFrom: gf, gmailKonu: g('k-gkonu'), gmailGun: gg ? Math.round(gg) : null, kopru: kp, ...(ka ? {kopruAnahtar: ka} : {})});
@@ -1859,7 +1936,7 @@ function render(top) {
   if (top) scrollTo(0, 0);
 }
 function fail(m) { $('#err').textContent = m; }
-function done(msg) { ui.edit = null; const saved = save(msg); render(); if (saved) toast(msg); }
+function done(msg) { const ed = ui.edit; ui.edit = null; const saved = save(msg); if (!saved) { ui.edit = ed; keepRender(); return; } render(); toast(msg); }
 let tt;
 function toast(msg, undo) {
   document.querySelector('.toast')?.remove(); clearTimeout(tt);
@@ -1890,16 +1967,16 @@ document.addEventListener('click', e => {
   if (b.dataset.detail) { hDetail(b.dataset.detail); return; }
   if (b.dataset.tinv) { tDetail(b.dataset.tinv); return; }
   if (b.dataset.chkok) { if (!SEEN().includes(b.dataset.chkok)) SEEN().push(b.dataset.chkok); const saved = save('Uyarı kapatıldı'); render(); if (saved) toast('Uyarı kapatıldı'); return; }
-  if (b.dataset.chk) { const [k, no] = b.dataset.chk.split(':'), i = (k === 'ana' ? S.invoices : ayri).find(x => x.no === no); if (i) invDlg(i, k); return; }
+  if (b.dataset.chk) { const c = b.dataset.chk.indexOf(':'), k = b.dataset.chk.slice(0, c), key = b.dataset.chk.slice(c + 1), i = (k === 'ana' ? S.invoices : activeAyri()).find(x => invKey(x) === key); if (i) invDlg(i, k); return; }
   if (b.dataset.tpdel) { const x = TP().find(y => y.id === b.dataset.tpdel); if (x) confirmDlg('Ödeme silinsin mi?', `${fd(x.date)} · ${TL(Number(x.amount))}. Silinen kayıtlar menüsünden geri getirilebilir.`, 'Sil', () => remove('t', x.id)); return; }
   if (b.dataset.shipun) { confirmDlg('Kasa bu faturadan ayrılsın mı?', 'Kasa tekrar "Fatura bekleniyor" olur ve bu faturaya bir daha bağlanmaz. Faturaya ve hasat kayıtlarına başka bir şey olmaz.', 'Ayır', () => unShip(b.dataset.shipun)); return; }
   if (b.dataset.shiplink) { shipLinkDlg(b.dataset.shiplink); return; }
   if (b.dataset.shipdel) { deleteShip(b.dataset.shipdel); return; }
   if (b.dataset.gmail) { gmailCheck(true); return; }
-  if (b.dataset.addinv) { const i = S.invoices.find(i => i.no === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
+  if (b.dataset.addinv) { const i = S.invoices.find(i => invKey(i) === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
     i.left = i.left.filter(k => isUrun(i.lines[k]));
     const sameAll = !i.links.length && i.lines.every(isUrun), net = sameAll ? Number(i.payable) : payShare(i.left.reduce((t, k) => t + Number(i.lines[k].amount), 0), i);
-    i.added = harvestFromLines(i, i.left, net); if (!sameAll) i.addedNetComputed = true; i.left = []; const saved = save('Fatura satırı tabloya eklendi'); render(); if (saved) toast('Tabloya eklendi'); } return; }
+    i.added = harvestFromLines(i, i.left, net); i.addedLines = i.left.slice(); if (!sameAll) i.addedNetComputed = true; i.left = []; const saved = save('Fatura satırı tabloya eklendi'); render(); if (saved) toast('Tabloya eklendi'); } return; }
   if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); ui.edit = {t, id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
   if (b.dataset.cat) { ui.cat = b.dataset.cat; render(); return; }
   if (b.dataset.ptype) { ui.ptype = b.dataset.ptype; ui.ptypeId = ui.edit ? ui.edit.id : null; keepForm(render); return; }
@@ -1913,6 +1990,7 @@ document.addEventListener('click', e => {
   if (a === 'more') { ui.more = !ui.more; render(); }
   if (a === 'cancel') { ui.edit = null; render(); }
   if (a === 'delete') { const e = ui.edit; confirmDlg('Kayıt silinsin mi?', 'Silinen kayıtlar menüsünden geri getirilebilir.', 'Sil', () => remove(e.t, e.id)); return; }
+  if (a === 'season-merge') { mergeSeasonsDlg(); return; }
   if (a === 'season-save') { const s = season(); s.name = $('#s-name').value.trim() || s.name; s.start = $('#s-start').value || s.start; const saved = save('Sezon kaydedildi'); render(); if (saved) toast('Sezon kaydedildi'); }
   if (a === 'season-new') dialog(`<h3>Yeni sezon</h3><p class="note" style="font-size:15px">${esc(season().name)} kapanır ve arşive geçer. Kayıtları silinmez, Sezonlar sekmesinden her zaman açılabilir.</p>
     <label for="n-name">Yeni sezonun adı</label><input id="n-name" value="${new Date().getFullYear() + 1} Bahar sezonu"><div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">Başlat</button></div>`,
@@ -1921,6 +1999,31 @@ document.addEventListener('click', e => {
       if (snap !== canonical(S)) { ok.disabled = false; toast('Kayıtlar bu arada değişti; tekrar dene.'); return; }
       season().closed = today(); const id = 's' + uid().slice(0, 8); S.seasons.push({id, name: d.querySelector('#n-name').value.trim() || 'Yeni sezon', start: today(), closed: null}); S.active = id; d.remove(); save('Yeni sezon başladı'); location.hash = 'hasat'; render(true); });
 });
+/* İki açık sezon tek sezonda toplanır: önce doğrulanmış yedek alınır, sonra diğer açık sezonların kayıtları seçilen sezona taşınır. Kapalı sezonlara dokunulmaz. */
+function mergeSeasonsDlg() {
+  const opens = S.seasons.filter(s => !s.closed); if (opens.length < 2) return;
+  const def = opens.some(s => s.id === S.active) ? S.active : opens[opens.length - 1].id;
+  dialog(`<h3>Açık sezonları birleştir</h3><p class="note" style="font-size:15px">Hangi sezonda toplansın? Diğer açık sezonların hasat, masraf, çek, kasa ve faturaları bu sezona taşınır. Önce yedek alınır; hiçbir kayıt silinmez.</p>
+    <label for="m-to">Toplanacak sezon</label><select id="m-to">${opens.map(s => `<option value="${esc(s.id)}"${s.id === def ? ' selected' : ''}>${esc(s.name)} · ${KG(totals(s.id).kg)}</option>`).join('')}</select>
+    <div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">Birleştir</button></div>`,
+    d => d.querySelector('#ok').onclick = async () => { const ok = d.querySelector('#ok'); if (ok.disabled) return; ok.disabled = true;
+      const to = (d.querySelector('#m-to') || {}).value; if (!to) { ok.disabled = false; return; }
+      const snap = canonical(S);
+      if (!await bkSaveVerified('onceki', S, 'Sezon birleştirme öncesi')) { ok.disabled = false; toast('Güvenlik yedeği alınamadı; sezonlar birleştirilmedi. Kayıtlar değişmedi.'); return; }
+      if (snap !== canonical(S)) { ok.disabled = false; toast('Kayıtlar bu arada değişti; tekrar dene.'); return; }
+      d.remove(); mergeSeasons(to); });
+}
+function mergeSeasons(to) {
+  const from = new Set(S.seasons.filter(s => !s.closed && s.id !== to).map(s => s.id)); if (!from.size || !S.seasons.some(s => s.id === to && !s.closed)) return false;
+  const before = stateCopy(), mv = x => { if (x && from.has(x.season)) { x.season = to; if ('updated' in x) x.updated = stamp(); } };
+  [S.harvests, S.expenses, S.payments, S.shipments || [], S.invoices, S.tpay || []].forEach(a => a.forEach(mv));
+  (S.trash || []).forEach(x => mv(x.item));
+  const t = S.seasons.find(s => s.id === to), gone = S.seasons.filter(s => from.has(s.id));
+  gone.forEach(g => { if (g.start && (!t.start || g.start < t.start)) t.start = g.start; });
+  S.seasons = S.seasons.filter(s => !from.has(s.id)); S.active = to;
+  if (!saveRollback(before, 'Açık sezonlar birleştirildi')) return false;
+  toast(gone.length + ' sezon ' + t.name + ' içine taşındı'); return true;
+}
 function remove(t, id) {
   const before = stateCopy(), arr = S[ARR[t]] || (S[ARR[t]] = []), i = arr.findIndex(x => x.id === id); if (i < 0) { ui.edit = null; render(); return; } const [gone] = arr.splice(i, 1);
   const at = stamp(), tr = S.trash || (S.trash = []); tr.unshift({t, at, item: gone}); if (tr.length > 200) tr.length = 200;
@@ -1975,15 +2078,15 @@ function invDetail(x) {
 }
 function invCard() {
   const inv = S.invoices.filter(inSeason);
-  const gmRow = `<div style="display:flex;gap:10px;align-items:center;margin-top:10px">${hasClaude || KOPRU() ? `<span class="sub" style="flex:1;color:var(--mut)">${esc(gm.state || (gm.at ? 'Gmail son kontrol ' + new Date(gm.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}) : 'Uygulama açılınca Gmail kontrol edilir'))}</span><button class="sec" style="min-height:44px;font-size:14px" data-gmail="1" ${gm.busy ? 'disabled' : ''}>Gmail'den kontrol et</button>` : '<span class="sub" style="flex:1;color:var(--mut)">E-postadan fatura almak için Menü → Ayarlar\'dan Gmail köprüsünü kur ya da uygulamayı Claude içinde aç.</span>'}</div>`;
+  const gmRow = `<div style="display:flex;gap:10px;align-items:center;margin-top:10px">${hasClaude || KOPRU() ? `<span class="sub" style="flex:1;color:var(--mut)">${esc(gm.state || (gm.at ? 'Gmail son kontrol ' + new Date(gm.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}) : 'Uygulama açılınca Gmail kontrol edilir'))}${gm.rej ? `<b style="display:block;color:var(--red)">${gm.rej} fatura eksik ya da bozuk bilgi (ya da açık sezon olmaması) yüzünden tabloya eklenmedi; sonraki kontrolde yeniden denenir.</b>` : ''}</span><button class="sec" style="min-height:44px;font-size:14px" data-gmail="1" ${gm.busy ? 'disabled' : ''}>Gmail'den kontrol et</button>` : '<span class="sub" style="flex:1;color:var(--mut)">E-postadan fatura almak için Menü → Ayarlar\'dan Gmail köprüsünü kur ya da uygulamayı Claude içinde aç.</span>'}</div>`;
   if (!inv.length) return VKN('halciVkn') ? `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları</h3><span>0 fatura</span></div><p class="sub" style="color:var(--mut);margin:6px 0 0">Henüz fatura yok. Halcinin e-faturaları Gmail'e geldikçe hasat tablosuna kendiliğinden eklenir.</p>${gmRow}</section>` : '';
   const kl = i => (i.left || []).filter(k => isUrun(i.lines[k])), pend = inv.filter(i => kl(i).length), last = [...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
   return `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları</h3><span>${inv.length} fatura</span></div>
   <p class="sub" style="color:var(--mut);margin:6px 0 0">Son fatura ${esc(last.no)} · ${fd(last.date)} · ${TL(Number(last.payable))}. Yeni faturalar e-postadan gelince tabloya kendiliğinden eklenir.</p>
   ${gmRow}
   ${(b => `<p class="sub" style="margin:8px 0 0;font-weight:700;color:${b.length ? 'var(--red)' : 'var(--gt)'}">${b.length ? '⚠ ' + b.length + ' faturada kesinti farkı var (yukarıda)' : chkList(inv, 'ana').length ? '✓ Kesinti kontrolü yapıldı · ' + chkList(inv, 'ana').length + ' fark görüldü' : '✓ Kesinti kontrolü: ' + inv.length + ' faturanın hepsi doğru'}</p>`)(unseen(inv, 'ana'))}
-  <ul class="list" style="margin-top:8px">${[...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no)).slice(0, 5).map(i => { const r = invRows(i); return `<li><button class="it" data-chk="ana:${esc(i.no)}" style="flex:1"><div class="lm"><b>${fd(i.date)} · ${esc(r.any ? num(r.kg, 0) + ' kg' : (URUN() || 'ürün').toLocaleLowerCase('tr-TR') + ' yok')}</b><span>${esc(i.no)} · ${TL(Number(i.payable))}${checkInv(i, 'ana').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div></button><span style="font-weight:600;color:${!r.any ? 'var(--mut)' : r.ok ? 'var(--gt)' : 'var(--red)'}">${!r.any ? '—' : r.ok ? '✓ Tabloda' : '✗ Tabloda yok'}</span></li>`; }).join('')}</ul>
-  ${pend.length ? `<ul class="list" style="margin-top:8px">${pend.map(i => `<li><div class="lm"><b>${kl(i).map(k => esc(num(Number(i.lines[k].qty), 0) + ' kg ' + i.lines[k].item)).join(', ')}</b><span>${esc(i.no)} · ${fd(i.date)} · tabloda yok</span></div><button class="sec" style="min-height:44px;font-size:14px" data-addinv="${esc(i.no)}">Tabloya ekle</button></li>`).join('')}</ul>` : ''}</section>`;
+  <ul class="list" style="margin-top:8px">${[...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no)).slice(0, 5).map(i => { const r = invRows(i); return `<li><button class="it" data-chk="ana:${esc(invKey(i))}" style="flex:1"><div class="lm"><b>${fd(i.date)} · ${esc(r.any ? num(r.kg, 0) + ' kg' : (URUN() || 'ürün').toLocaleLowerCase('tr-TR') + ' yok')}</b><span>${esc(i.no)} · ${TL(Number(i.payable))}${checkInv(i, 'ana').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div></button><span style="font-weight:600;color:${!r.any ? 'var(--mut)' : r.ok ? 'var(--gt)' : 'var(--red)'}">${!r.any ? '—' : r.ok ? '✓ Tabloda' : '✗ Tabloda yok'}</span></li>`; }).join('')}</ul>
+  ${pend.length ? `<ul class="list" style="margin-top:8px">${pend.map(i => `<li><div class="lm"><b>${kl(i).map(k => esc(num(Number(i.lines[k].qty), 0) + ' kg ' + i.lines[k].item)).join(', ')}</b><span>${esc(i.no)} · ${fd(i.date)} · tabloda yok</span></div><button class="sec" style="min-height:44px;font-size:14px" data-addinv="${esc(invKey(i))}">Tabloya ekle</button></li>`).join('')}</ul>` : ''}</section>`;
 }
 function hDetail(id) {
   const x = S.harvests.find(x => x.id === id); if (!x) return;
@@ -2065,7 +2168,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
     ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${ST().lastDrive ? 'son ' + fd(ST().lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
     <button id="m-bk">Telefona yedek al<small>Tüm sezonlar, tek dosya (.json) · ${ST().lastExport ? 'son ' + fd(ST().lastExport) : 'henüz alınmadı'}</small></button>
     <button id="m-rs">Yedekten geri yükle<small>Bu telefondaki kayıtların yerine geçer</small></button>
-    <button id="m-xl">Tümünü Excel'e aktar<small>Hasat, çekler, masraflar ve faturalar · .xlsx</small></button>
+    <button id="m-xl">Tümünü Excel'e aktar<small>Bütün sezonlar: hasat, çekler, masraflar ve faturalar · .xlsx</small></button>
     <button data-x="h">Hasatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     <button data-x="e">Masrafları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     <button data-x="p">Tahsilatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>

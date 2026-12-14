@@ -19,7 +19,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
     render = () => {};
     window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, canonical, buildXlsx, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
-    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason };
+    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v} };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
@@ -68,7 +68,7 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
     removeItem: k => store.delete(k)
   };
   class TestDate extends Date { static now() { return now(); } }
-  vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {}, Date: TestDate, btoa, TextEncoder,
+  vm.runInNewContext(source, { window, document, localStorage, navigator: {}, location: {}, Date: TestDate, btoa, TextEncoder, URLSearchParams,
     Blob, crypto: require('node:crypto').webcrypto, URL: { createObjectURL(blob) { downloads.push(blob); return 'blob:test'; } },
     setTimeout: noop, clearTimeout: noop, setInterval: noop, addEventListener: (k, fn) => { events[k] = fn; } },
     { filename: 'app.js' });
@@ -103,10 +103,10 @@ test('Lease API yoksa kilitsiz bulut yazımı yapılmaz', async () => {
   assert.match(b.status(), /kilit API/i);
 });
 
-test('Süresi geçmiş veya gecikerek tükenen lease yazımı engeller', async () => {
-  const expired = await synced({transactions:false, lease:() => ({acquired:true,expiresAt:Date.now()-1})});
-  expired.api.state.harvests.push({id:'A',season:'s1',kg:1}); expired.api.save(); await tick();
-  assert.equal(ids(expired.docs.get('state/main')), 'h1');
+test('Claude kilidinin gerçek cevabıyla (bitiş tarih metni) yazılır; gecikerek tükenen kilit yazımı engeller', async () => {
+  const real = await synced({transactions:false, lease:() => ({acquired:true,expiresAt:new Date(Date.now()+6000).toISOString(),holder:'x'})});
+  real.api.state.harvests.push({id:'A',season:'s1',kg:1}); real.api.save(); for (let i = 0; i < 4; i++) await tick();
+  assert.equal(ids(real.docs.get('state/main')), 'A,h1');
   let time = Date.now();
   const slow = await synced({transactions:false, now:() => time, lease:() => { time += 6100; return {acquired:true}; }});
   slow.api.state.harvests.push({id:'B',season:'s1',kg:1}); slow.api.save(); await tick();
@@ -170,14 +170,18 @@ test('Silinenler listesi sıra değişince eski satır yerine başka kaydı geti
   assert.equal(b.api.state.trash[0].item.id,'e2');
 });
 
-test('Bulut köprüsü değişmez; kurulum ve çevrimdışı onaylı yeni çift çalışır, eski anahtar taşınmaz', async () => {
+test('Bulut köprüsü değişmez; kurulum, yeni dağıtım adresi ve onaylı yeni çift çalışır', async () => {
   const b = await boot();
   const values = { 'k-kes':'12.8','k-don':'','k-hvkn':'','k-avkn':'','k-gfrom':'','k-ggun':'','k-kopru':'https://script.google.com/macros/s/NEW/exec','k-kanahtar':'0123456789abcdef','k-ad':'','k-urun':'','k-halci':'','k-area':'','k-ayri':'','k-gkonu':'' };
   const root={querySelector(q){return {value:values[q.slice(1)] || ''};}};
   assert.equal(b.v.ayarOku(root), '');
   b.api.state={...state('local'),settings:{kopru:'https://script.google.com/macros/s/OLD/exec',kopruAnahtar:'abcdef0123456789'}};
   values['k-kanahtar']='abcdef0123456789';
-  assert.match(b.v.ayarOku(root),/yeni bir anahtar/i);
+  // Google'da "yeni dağıtım" yapılınca adres değişir, anahtar aynı kalır: onayla kaydedilir, anahtar korunur.
+  assert.equal(b.v.ayarOku(root),'');
+  assert.equal(b.api.state.settings.kopru,'https://script.google.com/macros/s/NEW/exec');
+  assert.equal(b.api.state.settings.kopruAnahtar,'abcdef0123456789');
+  b.api.state={...state('local'),settings:{kopru:'https://script.google.com/macros/s/OLD/exec',kopruAnahtar:'abcdef0123456789'}};
   values['k-kanahtar']='0123456789abcdef';
   assert.equal(b.v.ayarOku(root),'');
   assert.equal(b.api.state.settings.kopru,'https://script.google.com/macros/s/NEW/exec');
@@ -1046,4 +1050,174 @@ test('İkinci alıcı A’dan B’ye geçince fatura, ödeme ve kasa listesi ayr
   const ah = b.v.vAyri();
   assert.match(ah,/450/); // 750 fatura − 300 ödeme
   assert.doesNotMatch(ah,/1\.350|1\.450/);
+});
+
+/* ---------- V23 denetim düzeltmeleri ---------- */
+test('Bozuk yedek (sayı yerine yazı, eksik satır, olmayan sezon) yüklenmez, kayıtlar aynen kalır', async () => {
+  const b = await boot(), before = JSON.stringify(b.api.state);
+  const bad = [
+    {...state('f'), harvests:[{id:'x',season:'s1',date:'2026-01-01',kg:'çok'}]},
+    {...state('f'), invoices:[{no:'F1',date:'2026-01-01',lines:[{qty:1}],deductions:[],links:[{line:5,harvestIds:[]}],left:[]}]},
+    {...state('f'), harvests:[{id:'x',season:'yok',date:'2026-01-01',kg:1}]},
+    {...state('f'), payments:[{id:'p',season:'s1',date:'2026-01-01',amount:'abc'}]}
+  ];
+  for (const d of bad) {
+    assert.notEqual(b.api.restoreProblem(d), '');
+    assert.equal(await b.api.restoreState(d,'test','Yüklendi'), false);
+  }
+  assert.equal(JSON.stringify(b.api.state), before);
+  assert.match(b.notices.join(' '), /bozuk bir .* kaydı var/i);
+  assert.equal(b.api.restoreProblem(b.api.ornekVeri ? (typeof b.api.ornekVeri === 'function' ? b.api.ornekVeri() : b.api.ornekVeri) : state('f')), '');
+  assert.equal(b.api.restoreProblem(state('f')), '');
+});
+
+test('Kayıt telefona yazılamazsa bellekteki durum geri alınır, form açık kalır', async () => {
+  const b = await boot({fail:key});
+  b.v.ui.edit = {t:'h', id:'local'};
+  b.api.state.harvests.push({id:'yeni',season:'s1',date:'2026-01-02',kg:5});
+  b.api.done('Hasat kaydedildi');
+  assert.equal(b.api.state.harvests.map(h => h.id).join(), 'local');
+  assert.equal(b.v.ui.edit.id, 'local');
+});
+
+test('Kapalı sezonun faturası yeniden tabloya eklenmez; eski bağlı kayıt sorulur', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.seasons = [{id:'s0',name:'Eski',closed:'2026-01-01'},{id:'s1',name:'Yeni'}];
+  S.harvests = [{id:'h0',season:'s0',date:'2025-12-01',kg:10,price:20,net:170}];
+  S.invoices = [
+    {...inv('KAP','2025-12-02',[{qty:10,price:20}],170), season:'s0', links:[], left:[], added:'silindi'},
+    {...inv('ESKI','2026-03-02',[{qty:10,price:20},{qty:5,price:20}],250), season:'s1', links:[{line:0,harvestIds:['h1']}], left:[], added:'kayip'}
+  ];
+  S.harvests.push({id:'h1',season:'s1',date:'2026-03-01',kg:10,price:20,net:170});
+  b.api.restoreMissing();
+  assert.equal(S.harvests.length, 2);              // kapalı sezona dokunulmadı, bağlı eski satır kendiliğinden eklenmedi
+  const e = S.invoices[1];
+  assert.equal(e.added, null);
+  assert.ok(e.left.length > 0);                     // "Tabloya ekle" ile sorulur
+});
+
+test('Çakışmada güvenlik yedeği doğrulanamazsa seçim yapılmaz', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  const body = src.slice(src.indexOf('function resolveConflict'), src.indexOf('\n}\n', src.indexOf('function resolveConflict')));
+  assert.match(body, /bkSaveVerified\('cakisma-'/);
+  assert.match(body, /bkSaveVerified\('cakisma-bulut-'/);
+  assert.doesNotMatch(body, /[^d]bkSave\(/);
+});
+
+test('Elle düzeltilen kasa ve tarih, kasa faturadan ayrılınca ezilmez; geri al çalışır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [];
+  S.shipments = [{id:'k1',season:'s1',date:'2026-03-01',kasa:40,to:'ana',skip:[],no:null}];
+  b.api.importInvoice(inv('U1','2026-03-02',[{qty:400,price:20}],7000));
+  const h = S.harvests[0];
+  assert.equal(h.kasaFrom, 'ship');
+  // Kullanıcı kasayı 45 yapar
+  b.v.ui.edit = {t:'h', id:h.id};
+  const nodes = b.nodes, val = (q, v) => { nodes[q] = {...(nodes[q]||{}), value: v}; };
+  val('#h-date', h.date); val('#h-kg', '400'); val('#h-price', '20'); val('#h-area', ''); val('#h-kime', ''); val('#h-donum', ''); val('#h-kasa', '45');
+  b.v.submitH();
+  assert.equal(h.kasa, 45);
+  assert.equal(h.kasaFrom, undefined);
+  b.api.unShip('k1');
+  assert.equal(S.harvests[0].kasa, 45);
+  assert.equal(S.shipments[0].no, null);
+});
+
+test('Aynı numaralı iki faturanın uyarısı ayrı kapatılır ve doğru fatura açılır', async () => {
+  const b = await boot();
+  const a = {no:'F1', vkn:'1', uuid:'a', date:'2026-03-01'}, c = {no:'F1', vkn:'2', uuid:'b', date:'2026-03-01'};
+  assert.notEqual(b.api.invKey(a), b.api.invKey(c));
+  const src = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  assert.doesNotMatch(src, /data-(chk|chkok|tinv|addinv|pickinv)="\$\{[^}]*esc\(x?\.?i?\.?no\)/);
+  assert.match(src, /data-addinv="\$\{esc\(invKey\(i\)\)\}"/);
+});
+
+test('Yeni köprü anahtarı telefona yazılamazsa kod kopyalanmaz', async () => {
+  const b = await boot({fail:key});
+  assert.equal(b.api.kopruAnahtar(), '');
+  assert.ok(!b.api.state.settings.kopruAnahtar);
+  await b.api.kopruKopyala();
+  assert.match(b.notices.join(' '), /kopyalanmadı/i);
+});
+
+test('0 kg ya da 0 TL satırlı fatura alınır; bozuk fatura sayılır ve sonra yeniden denenir', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1', kopru:'https://script.google.com/macros/s/T/exec', kopruAnahtar:'K'};
+  S.harvests = [];
+  const sifir = inv('Z1','2026-03-02',[{qty:100,price:20},{qty:0,price:20},{qty:5,price:0}],1700);
+  assert.equal(b.api.importInvoice(sifir), true);
+  assert.equal(S.harvests.length, 1);
+  assert.equal(S.harvests[0].kg, 105);
+  const xml = (no, kg) => `<Invoice xmlns:cbc="urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2" xmlns:cac="urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2"><cbc:ID>${no}</cbc:ID></Invoice>`;
+  b.v.setFetch(async () => ({ok:true, json: async () => ({faturalar: []})}));
+  await b.api.kopruCheck(true);
+  assert.equal(b.api.gm.rej, 0, b.api.gm.state);
+  // importInbox: eksik bilgili fatura sayılır, işlenmiş sayılmaz (Claude içinde)
+  const c = await synced(); c.api.state.settings = {urun:'kabak', halciVkn:'1'};
+  await inboxCheck(c);
+});
+async function inboxCheck(b) {
+  const S = b.api.state;
+  b.api.inbox = [{...inv('BOZ','2026-03-05',[{qty:10,price:20}],180), payable:'abc'}];
+  b.api.importInbox();
+  assert.equal(b.api.gm.rej, 1);
+  assert.ok(!S.invoices.some(i => i.no === 'BOZ'));
+  b.api.inbox = [inv('BOZ','2026-03-05',[{qty:10,price:20}],180)];
+  b.api.importInbox();
+  assert.equal(b.api.gm.rej, 0);
+  assert.ok(S.invoices.some(i => i.no === 'BOZ'));
+}
+
+test('Excel bütün sezonları "Sezon" sütunuyla alır, net toplam her sezonda sıfırlanır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.seasons = [{id:'s0',name:'Güz 2025',closed:'2026-01-01'},{id:'s1',name:'Bahar 2026'}];
+  S.harvests = [{id:'a',season:'s0',date:'2025-11-01',kg:10,net:111},{id:'b',season:'s1',date:'2026-03-01',kg:20,net:222}];
+  S.payments = [{id:'p0',season:'s0',date:'2025-11-02',amount:50,type:'cash'}];
+  S.expenses = [{id:'e0',season:'s0',date:'2025-11-03',amount:70,cat:'Gübre'}];
+  const x = new TextDecoder().decode(await b.v.buildXlsx().arrayBuffer());
+  assert.match(x, /Güz 2025/); assert.match(x, /Bahar 2026/);
+  assert.match(x, /<v>111<\/v>/); assert.match(x, /<v>222<\/v>/);
+  assert.doesNotMatch(x, /<v>333<\/v>/);   // toplam sezonlar arasında devam etmez
+  assert.match(x, />Sezon</);
+});
+
+test('Kesinti uyarısı silinen/eski ikinci alıcı faturası için çıkmaz', async () => {
+  const src = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
+  const body = src.slice(src.indexOf('function chkBanner'), src.indexOf('\n}\n', src.indexOf('function chkBanner')));
+  assert.match(body, /unseen\(activeAyri\(\), 'ayri'\)/);
+});
+
+test('Ayarlar kesinti oranını yuvarlamadan gösterir', async () => {
+  const b = await boot();
+  b.api.state.settings = {kesinti: 12.85};
+  assert.match(b.api.ayarAlan(), /value="12,85"/);
+});
+
+test('İki açık sezon: yeni fatura görüntülenen sezona girer, birleştirme kayıtları taşır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.seasons = [{id:'s1',name:'A'},{id:'s2',name:'B'}];
+  S.active = 's1';
+  assert.equal(b.api.openSeason(), 's1');
+  S.harvests = [{id:'x',season:'s2',date:'2026-03-01',kg:1}];
+  S.payments = [{id:'p',season:'s2',date:'2026-03-01',amount:5,type:'cash'}];
+  S.shipments = [{id:'k',season:'s2',date:'2026-03-01',kasa:1,to:'ana',no:null}];
+  assert.match(b.api.vSezon(), /2 sezon aynı anda açık/);
+  assert.equal(b.api.mergeSeasons('s1'), true);
+  assert.equal(S.seasons.map(s => s.id).join(), 's1');
+  assert.equal([S.harvests[0].season, S.payments[0].season, S.shipments[0].season].join(), 's1,s1,s1');
+  assert.doesNotMatch(b.api.vSezon(), /aynı anda açık/);
+});
+
+test('Ana halciye giden kasa, başka VKN’li faturaya bağlanmaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.shipments = [{id:'k1',season:'s1',date:'2026-03-01',kasa:10,to:'ana',toVkn:'9999999999',skip:[],no:null}];
+  b.api.importInvoice(inv('V1','2026-03-02',[{qty:100,price:20}],1700));
+  assert.equal(S.shipments[0].no, null);
+  assert.equal(b.api.shipInvs(S.shipments[0]).length, 0);
+  S.shipments.push({id:'k2',season:'s1',date:'2026-03-03',kasa:10,to:'ana',toVkn:'1',skip:[],no:null});
+  b.api.importInvoice(inv('V2','2026-03-04',[{qty:100,price:20}],1700));
+  assert.equal(S.shipments[1].no, 'V2');
 });

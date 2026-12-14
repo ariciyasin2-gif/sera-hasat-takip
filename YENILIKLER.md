@@ -1,5 +1,20 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 23
+
+- Gmail köprüsü bu güncellemeyle değişmez; kod, adres ve anahtar aynen kalır. Köprüyü Google'da yeniden dağıtıp yeni adres aldıysan, eski anahtarla kaydedebilirsin.
+- Claude içinde iki telefon arasında eşitleme yeniden çalışıyor; kayıtlar "Diğer cihaz kaydediyor" diye takılı kalmıyor.
+- Bozuk ya da eksik bir yedek dosyası yüklenmiyor; kayıtların aynen duruyor.
+- Telefona kayıt yapılamazsa ekranda kaydedilmiş gibi görünmüyor; form açık kalıyor.
+- Kapalı sezonun faturaları yeni sezona hasat eklemiyor. Hangi satırlarının eklendiği bilinmeyen eski faturalar kendiliğinden eklenmiyor, "Tabloya ekle" ile soruluyor.
+- Elle düzelttiğin kasa ya da tarih, kasa faturadan ayrılınca eski haline dönmüyor.
+- Farklı firmaların aynı numaralı faturaları artık karışmıyor; uyarılar ayrı kapatılıyor, doğru fatura açılıyor.
+- 0 kg ya da 0 TL satırı olan faturalar da alınıyor. Eksik bilgi yüzünden eklenemeyen fatura varsa Ayarlar'daki Gmail satırında yazıyor ve sonraki kontrolde yeniden deneniyor.
+- "Tümünü Excel'e aktar" bütün sezonları alıyor; her sayfada "Sezon" sütunu var.
+- Ayarlar'da kesinti oranı yuvarlanmadan görünüyor (ör. 12,85).
+- İki telefonda aynı anda yeni sezon başlatıldıysa Sezonlar'da uyarı çıkıyor; **Açık sezonları birleştir** ile önce yedek alınıp kayıtlar tek sezonda toplanıyor.
+- Ana halciye giden kasa, başka vergi numaralı faturaya bağlanmıyor.
+
 ## Aralık 2026 · Sürüm 22
 
 - Gmail köprü kodu, adresi ve anahtarı bu güncellemeyle değişmez. Yeniden kurulum gerekmez.
