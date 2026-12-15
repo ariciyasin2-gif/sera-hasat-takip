@@ -997,6 +997,20 @@ test('Manuel kasa bağlantısında yanlış alıcı ve kap toplamını aşan se�
   assert.equal(S.shipments[1].no, null);
 });
 
+test('ADL faturasındaki gerçek dışı "Toplam Kap : 1" kasa bağlamayı engellemez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [];
+  S.shipments = [{id:'g90',season:'s1',date:'2026-12-12',kasa:90,to:'ana',skip:[],no:null,toVkn:'1'}];
+  S.shipments[0].created = 'sonra';
+  b.api.importInvoice(inv('F920','2026-12-14',[{qty:920,price:80}],64179.2,{notes:['Toplam Kap    :          1']}));
+  const g = S.shipments[0];
+  if (!g.no) b.api.linkShip('g90','F920');
+  assert.equal(g.no, 'F920');
+  const h = S.harvests.find(x => x.kg === 920);
+  assert.equal(h && h.kasa, 90);
+});
+
 test('İkinci alıcı faturalari ad ve VKN ile ayrılır, kimliksiz eski kayıt korunur ve Excelde yer alır', async () => {
   const b = await boot(), S = b.api.state;
   const a = {...inv('AYNI','2026-03-02',[{qty:10,price:20}],180),uuid:null,vkn:null,seller:'Kooperatif A'};

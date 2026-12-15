@@ -1,5 +1,10 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25.1
+
+- Giden kasa faturaya bağlanamıyordu: ADL faturalarında "Toplam Kap" çoğu zaman 1 yazıyor (920 kg için bile). Uygulama bunu kasa sayısı sanıp "90 kasa, 1 kaptan fazla" diye bağlamayı reddediyordu. Artık kasa başına 40 kg'dan fazla düşen kap sayısı yok sayılıyor; kasa hem kendiliğinden hem "Faturaya bağla" ile bağlanıyor.
+- Köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 25 (kararlı)
 
 Gmail ve Drive köprüsü V24 ile aynı. Mevcut adres ve anahtar korunur. Yeniden kurulum gerekmez. Bu güncelleme eski kayıtları topluca değiştirmez.

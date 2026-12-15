@@ -745,7 +745,7 @@ function attachShips(inv, to, hd) {
    kasa "Fatura bekleniyor"da kalır ve "Faturaya bağla" ile elle seçilir. */
 function shipPick(inv, w, hd) {
   if (!w.length) return [];
-  const kap = KAP(inv);
+  const kap = KASA(inv);
   if (kap > 0) {
     const hits = [];
     const go = (st, acc, t) => { if (hits.length > 1 || t > kap) return; if (acc.length && Math.abs(t - kap) < 1e-6) { hits.push(acc.slice()); return; } if (acc.length >= 4) return;
@@ -770,7 +770,7 @@ function linkShip(id, key) {
   if (candidates.length !== 1) return toast(candidates.length ? 'Aynı numaralı birden fazla fatura var; kasa bağlanmadı' : 'Bu fatura seçilen alıcıya veya kasaya uygun değil');
   const inv = candidates[0];
   const already = SH().filter(x => x.id !== id && x.to === s.to && String(x.no) === String(inv.no) &&
-    (recVkn(x) && recVkn(inv) ? recVkn(x) === recVkn(inv) : s.to !== 'ayri' || (recName(x) && recName(inv) ? recName(x) === recName(inv) : true))).reduce((t, x) => t + Number(x.kasa), 0), kap = KAP(inv);
+    (recVkn(x) && recVkn(inv) ? recVkn(x) === recVkn(inv) : s.to !== 'ayri' || (recName(x) && recName(inv) ? recName(x) === recName(inv) : true))).reduce((t, x) => t + Number(x.kasa), 0), kap = KASA(inv);
   if (kap > 0 && already + Number(s.kasa) > kap) return toast('Kasa sayısı faturadaki kap sayısını aşıyor; kasa bağlanmadı');
   const no = inv.no; s.no = no; s.linkVkn = inv.vkn || null; s.linkName = inv.seller || null; s.matched = stamp();
   if (s.to === 'ana') {
@@ -783,7 +783,7 @@ function shipLinkDlg(id) {
   const s = SH().find(x => x.id === id); if (!s) return;
   const l = shipInvs(s);
   dialog(`<h3>Hangi faturanın kasası?</h3><p class="note" style="font-size:15px">${fd(s.date)} · ${num(s.kasa, 0)} kasa. Uygulama emin olamadığı için kendisi bağlamadı.</p>
-  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KAP(i) ? ' · ' + num(KAP(i), 0) + ' kap' : ''} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(invKey(i))}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
+  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KASA(i) ? ' · ' + num(KASA(i), 0) + ' kap' : ''} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(invKey(i))}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-pickinv]').forEach(b => b.onclick = () => { d.remove(); linkShip(id, b.dataset.pickinv); }));
 }
 function matchAyriShips() {
@@ -1617,6 +1617,9 @@ function checkInv(i, kind) {
 /* Faturada, aynı alıcının diğer faturalarında olmayan bir kesinti ya da alışılmışın dışında bir tutar var mı.
    Her kesinti iki ölçüyle karşılaştırılır: brütün yüzdesi ve kap başına tutar; diğer faturalarda hangisi sabitse o kullanılır. */
 const KAP = i => { const n = (i.notes || []).map(x => String(x).match(/Toplam Kap\s*:\s*([\d.,]+)/)).find(Boolean); return n ? parse(n[1]) : 0; };
+/* Kasa eşleştirmede kap sayısına ancak gerçek kasa sayısı gibi duruyorsa güvenilir. ADL'nin faturalarında "Toplam Kap" çoğu zaman 1 ya da 2'dir
+   (920 kg için 1 kap); bu kasa sayısı değildir. Kasa başına 40 kg'dan fazla düşüyorsa kap sayısı bilinmiyor sayılır. */
+const KASA = i => { const k = KAP(i), kg = sum(i.lines || [], x => x.qty); return k > 0 && (!(kg > 0) || kg / k <= 40) ? k : 0; };
 function usualDed(i, list) {
   const o = list.filter(x => x && x.no !== i.no && Number(x.gross) > 0 && Array.isArray(x.deductions)), P = [], g = Number(i.gross), k = KAP(i);
   if (o.length < 3 || !(g > 0)) return P;
