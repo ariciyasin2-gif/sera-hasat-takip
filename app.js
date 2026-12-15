@@ -1333,7 +1333,7 @@ function vHasat() {
   const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kime ? esc(x.kime) + ' · ' : ''}${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
   const lastPrice = list.find(x => x.price)?.price;
   const k = KES();
-  return ro() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
+  return ro() + yeniBanner() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
   `<div class="stats">${stat('Toplam hasat', KG(t.kg), true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>
   <button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
   <div class="mini${ui.more ? '' : ' hid'}">
@@ -2077,6 +2077,24 @@ function ayarDlg() {
   });
 }
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
+/* Yenilikler: güncellemeden sonra ilk açılışta bir kez çıkar, "Tamam" deyince bu telefonda bir daha çıkmaz.
+   Hiç kaydı olmayan yeni kullanıcıya hiç çıkmaz. Sadece bu telefonda tutulur; kayda, buluta, yedeğe girmez. */
+const YENI_SURUM = '25.4', YENI_KEY = KEY + '.yeniGoruldu';
+function yeniBanner() {
+  if (DEMO) return '';
+  let g = null; try { g = localStorage.getItem(YENI_KEY); } catch (e) { return ''; }
+  if (g === YENI_SURUM) return '';
+  if (!CNT(S) || ST().ornek) { try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (e) {} return ''; }
+  return `<div class="alert" id="yeni" style="background:var(--g2);color:inherit"><b style="display:block">Uygulama güncellendi · Yenilikler</b>
+  <ul style="margin:6px 0 0;padding-left:18px">
+  <li>Kasayı fatura geldikten sonra girsen de uygun fatura varsa kendiliğinden bağlanır. Hasadın tarihi kasayı götürdüğün gün olur.</li>
+  <li>Faturası gelmemiş kasaların tahmini parası "Giden kasa"nın altında görünür. Sadece tahmindir, hiçbir hesaba girmez.</li>
+  <li>Açıklamalar başlıkların yanındaki ⓘ düğmesinde; okumak için ona bas.</li>
+  <li>Faturada "Toplam Kap: 1" yazınca kasa bağlanamıyordu, düzeldi.</li></ul>
+  <p style="margin:6px 0 0">Güncelleme kendiliğinden gelir; bir şey yapman gerekmez. Kayıtların olduğu gibi duruyor.${KOPRU() ? ' Gmail köprüsünü yeniden kurman gerekmez.' : ''}</p>
+  <div style="display:flex;justify-content:flex-end;margin-top:8px"><button type="button" class="sec" style="min-height:40px;padding:0 18px" data-yeni="1">Tamam</button></div></div>`;
+}
+document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-yeni]'); if (!b) return; e.preventDefault(); try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (er) {} const x = document.getElementById('yeni'); if (x) x.remove(); });
 const ornekBanner = () => ST().ornek ? `<div class="alert" style="background:var(--g2);color:inherit"><b>Örnek verilerle bakıyorsun</b>Buradaki kayıtların hepsi uydurma. Kendi kayıtlarına başlamak için Menü (•••) → Örnek verileri sil.</div>` : '';
 function ornekVeri() {
   const base = pd(today()), dd = n => { const d = new Date(base); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };

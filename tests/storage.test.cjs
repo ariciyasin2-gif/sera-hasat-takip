@@ -1561,3 +1561,18 @@ test('Fatura gelince tek bekleyen kasa, kilosu tutmuyorsa kendiliğinden bağlan
   b.api.importInvoice(inv('C2','2026-12-14',[{qty:310,price:80}],21626));
   assert.equal(S.shipments[0].no, 'C2');
 });
+
+test('Yenilikler kutusu eski kullanıcıya bir kez çıkar, yeni kullanıcıya hiç çıkmaz, kayda girmez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak'};
+  b.v.vHasat(); b.store.delete(key + '.yeniGoruldu');
+  const durum = JSON.stringify(S), kayit = b.store.get(key);
+  assert.match(b.v.vHasat(), /Uygulama güncellendi · Yenilikler/);
+  assert.equal(b.store.get(key), kayit);
+  assert.equal(JSON.stringify(S), durum);
+  b.store.set(key + '.yeniGoruldu', '25.4');
+  assert.doesNotMatch(b.v.vHasat(), /Uygulama güncellendi/);
+  const y = await boot({raw: JSON.stringify({...state('x'), harvests: []})});
+  assert.doesNotMatch(y.v.vHasat(), /Uygulama güncellendi/);
+  assert.equal(y.store.get(key + '.yeniGoruldu'), '25.4');
+});

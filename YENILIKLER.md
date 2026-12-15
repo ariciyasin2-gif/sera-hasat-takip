@@ -5,6 +5,7 @@
 - Kasa ağırlığı herkesin kendisine göre: Tahmin, kasa başına kiloyu kendi kayıtlarından bulur (10, 20, 30 kg kasa fark etmez). Açık sezonda henüz kasa bilgisi yoksa önceki sezonlara bakılır.
 - Tahmin ayarı penceresine "Bir kasa kaç kg?" kutusu eklendi. Faturası henüz gelmemiş yeni kullanıcı da fiyatı ve kasa kilosunu yazarak tahmini görebilir; fatura yoksa kesinti Ayarlar'daki orandan alınır.
 - Faturadaki "Toplam Kap" sınırı sabit 40 kg değil: kasa ortalamasının iki katı daha büyükse o kullanılır. 50 kg'lık çuvalla çalışanda faturadaki gerçek çuval sayısı da kontrol edilir.
+- Güncellemeden sonra ilk açılışta "Uygulama güncellendi · Yenilikler" kutusu bir kez çıkar; "Tamam" deyince o telefonda bir daha çıkmaz. Hiç kaydı olmayan yeni kullanıcıya çıkmaz.
 - Kasa kendiliğinden bağlanmadan önce kilo kontrol edilir: faturadaki kilo, kasaların kendi ortalamanla taşıyacağının yarısından az ya da iki katından fazlaysa bağlanmaz; "Faturaya bağla" ile sen seçersin.
 - Köprü kodu değişmedi.
 
