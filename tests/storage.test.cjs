@@ -19,7 +19,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
     render = () => {};
     window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, cache, canonical, buildXlsx, anaCard, vMasraf, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
       submitS, submitT, exportBackup, parse, vHasat,
-      stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
+      stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}, linkLeft, elleAday};
     window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare };
   `);
 
@@ -1575,4 +1575,72 @@ test('Yenilikler kutusu eski kullanıcıya bir kez çıkar, yeni kullanıcıya h
   const y = await boot({raw: JSON.stringify({...state('x'), harvests: []})});
   assert.doesNotMatch(y.v.vHasat(), /Uygulama güncellendi/);
   assert.equal(y.store.get(key + '.yeniGoruldu'), '25.4');
+});
+
+test('Kilosu tutmayan fatura, elle girilmiş hasat varken ikinci hasat eklemez; "Hasata bağla" ile tek hasat olur', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [{id:'m1',season:'s1',date:'2026-12-12',kg:900,price:80}];
+  assert.equal(b.api.importInvoice(inv('F920','2026-12-14',[{qty:920,price:80}],64179.2)), true);
+  const f = S.invoices[0];
+  assert.equal(S.harvests.length, 1, 'fatura kendiliğinden yeni hasat eklememeli');
+  assert.equal(f.added, null);
+  assert.equal(JSON.stringify(f.left), JSON.stringify([0]));
+  assert.equal(JSON.stringify(b.v.elleAday(f).map(h => h.id)), JSON.stringify(['m1']));
+  assert.equal(b.v.linkLeft(b.api.invKey(f), 'm1'), true);
+  const h = S.harvests[0];
+  assert.equal(S.harvests.length, 1);
+  assert.equal(h.kg, 920); assert.equal(h.kgOld, 900);
+  assert.equal(h.net, 64179.2); assert.equal(h.netFrom, 'fatura');
+  assert.equal(JSON.stringify(f.left), JSON.stringify([]));
+  assert.equal(JSON.stringify(f.links.map(L => L.harvestIds)), JSON.stringify([['m1']]));
+  assert.equal(b.v.elleAday(f).length, 0, 'bağlanan hasat başka faturaya aday olmamalı');
+  assert.equal(b.api.restoreProblem(JSON.parse(JSON.stringify(S))), '', 'bağlantıdan sonra yedek geri yüklenebilir kalmalı');
+});
+
+test('Fiyatı tutmayan fatura da elle girilmiş hasata bağlanınca fiyat faturadan alınır, eskisi saklanır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [{id:'m1',season:'s1',date:'2026-12-12',kg:900,price:75}];
+  b.api.importInvoice(inv('F900','2026-12-13',[{qty:910,price:80}],63000));
+  assert.equal(S.harvests.length, 1);
+  b.v.linkLeft(b.api.invKey(S.invoices[0]), 'm1');
+  const h = S.harvests[0];
+  assert.equal(h.price, 80); assert.equal(h.priceOld, 75); assert.equal(h.kg, 910); assert.equal(h.net, 63000);
+});
+
+test('Elle yazılmış net, faturaya elle bağlanınca değişmez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [{id:'m1',season:'s1',date:'2026-12-12',kg:900,price:80,net:60000,netFrom:'manual'}];
+  b.api.importInvoice(inv('F920','2026-12-14',[{qty:920,price:80}],64179.2));
+  b.v.linkLeft(b.api.invKey(S.invoices[0]), 'm1');
+  assert.equal(S.harvests[0].net, 60000);
+  assert.equal(S.harvests[0].kg, 920);
+});
+
+test('Aday hasat yoksa ya da başka alıcıya, 7 günden eskiye veya faturalı hasada aitse fatura eskisi gibi yeni hasat ekler', async () => {
+  for (const h of [
+    {id:'eski',season:'s1',date:'2026-12-01',kg:900,price:80},
+    {id:'baska',season:'s1',date:'2026-12-12',kg:900,price:80,kime:'Başka Halci'},
+    {id:'faturali',season:'s1',date:'2026-12-12',kg:900,price:80,invoiceNo:'ESKI1'}
+  ]) {
+    const b = await boot(), S = b.api.state;
+    S.settings = {urun:'kabak', halciVkn:'1', halci:'Halci'};
+    S.harvests = [h];
+    b.api.importInvoice(inv('F920','2026-12-14',[{qty:920,price:80}],64179.2));
+    assert.equal(S.harvests.length, 2, h.id + ': yeni hasat eklenmeli');
+    assert.ok(S.invoices[0].added, h.id);
+  }
+});
+
+test('Başka faturaya bağlanmış elle girilmiş hasat, yeni faturayı bekletmez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [{id:'m1',season:'s1',date:'2026-12-12',kg:900,price:80}];
+  b.api.importInvoice(inv('F900','2026-12-13',[{qty:900,price:80}],62784));
+  assert.equal(JSON.stringify(S.invoices[0].links.map(L => L.harvestIds)), JSON.stringify([['m1']]));
+  b.api.importInvoice(inv('F920','2026-12-14',[{qty:920,price:80}],64179.2));
+  assert.equal(S.harvests.length, 2);
+  assert.ok(S.invoices[1].added);
 });
