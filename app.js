@@ -74,7 +74,7 @@ let seenRaw = raw ?? JSON.stringify(S);
 let okState = null;
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
-const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque'};
+const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque', info: new Set()};
 /* Uygulama kapalı bir sezonda açılmasın: açılışta (ve ilk bulut yüklemesinde) güncel sezona geçilir. Kayıtlara dokunulmaz. */
 function toOpenSeason(x) {
   const cur = (x.seasons || []).find(s => s.id === x.active), open = (x.seasons || []).filter(s => !s.closed).slice(-1)[0];
@@ -1297,7 +1297,20 @@ function gunOzet() {
   /* Yaklaşan çekler zaten üstteki sarı uyarıda görünüyor, burada tekrar yazılmaz */
   return P.length ? P.map(esc).join(' · ') : 'Bugün için bekleyen bir iş yok.';
 }
-const hero = (t, p) => `<section class="hero"><div><p class="kick">${esc(season().name)}</p><h2>${t}</h2><p>${p}</p></div></section>`;
+/* ⓘ açıklama düğmesi: açıklamalar hep görünmez, basınca açılır. Açık/kapalı sadece bu oturumda hatırlanır, hiçbir kayda girmez.
+   Sayfa yeniden çizilmeden açılıp kapanır; formda yazılanlar kaybolmaz. */
+const infoOn = (k, def) => ui.info.has(k) || (def && !ui.info.has('-' + k));
+const ib = (k, def) => `<button type="button" data-info="${k}" aria-label="Açıklama" aria-expanded="${infoOn(k, def)}" style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;margin:-4px 0 -4px 4px;padding:0;border:0;background:none;cursor:pointer;vertical-align:middle"><span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;border:1.5px solid currentColor;color:var(--mut);font:italic 700 13px Georgia,serif">i</span></button>`;
+const ix = (k, def) => ` data-infobox="${k}"${infoOn(k, def) ? '' : ' hidden'}`;
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-info]'); if (!b) return;
+  e.preventDefault();
+  const k = b.dataset.info, open = b.getAttribute('aria-expanded') !== 'true';
+  ui.info.delete(k); ui.info.delete('-' + k); ui.info.add(open ? k : '-' + k);
+  document.querySelectorAll(`[data-info="${k}"]`).forEach(x => x.setAttribute('aria-expanded', String(open)));
+  document.querySelectorAll(`[data-infobox="${k}"]`).forEach(x => { x.hidden = !open; });
+});
+const hero = (t, p, k) => `<section class="hero"><div><p class="kick">${esc(season().name)}</p><h2>${t}${k ? ib(k) : ''}</h2><p${k ? ix(k) : ''}>${p}</p></div></section>`;
 const stat = (label, val, on, small) => `<div class="stat${on ? ' on' : ''}"><span>${label}</span><b>${val}</b>${small ? `<small>${small}</small>` : ''}</div>`;
 const btns = (label, editing) => `<div class="btns">${editing ? '<button type="button" class="sec" data-act="cancel">Vazgeç</button>' : ''}<button class="pri">${label}</button>${editing ? '<button type="button" class="sec del" data-act="delete">Sil</button>' : ''}</div><p class="err" id="err"></p>`;
 
@@ -1325,7 +1338,7 @@ function vHasat() {
   </div>
   ${shipCard()}
   <form class="card" id="fh" novalidate>
-    <h3>${ed ? 'Hasadı düzenle' : 'Yeni hasat'}</h3><p class="sub">Miktarı girin, satış tutarı otomatik hesaplansın.</p>
+    <h3>${ed ? 'Hasadı düzenle' : 'Yeni hasat'}${ib('hasat', !S.harvests.length)}</h3><p class="sub"${ix('hasat', !S.harvests.length)}>Miktarı ve fiyatı girin, kesinti düşülmüş net tutar kendiliğinden hesaplanır. Halci faturası gelince hasat faturadaki rakamlarla güncellenir.</p>
     <label for="h-date">Hasat tarihi</label><input type="date" id="h-date" value="${esc(ed ? ed.date : today())}">
     <div class="row2"><div><label for="h-kg">Hasat miktarı (kg)</label><input id="h-kg" inputmode="decimal" placeholder="Örn. 125,5" value="${ed ? esc(plain(ed.kg)) : ''}"${invLinked ? ' disabled' : ''}></div>
     <div><label for="h-price">Satış fiyatı (TL/kg)</label><input id="h-price" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(ed ? (ed.price ? plain(ed.price) : '') : (lastPrice ? num(lastPrice, lastPrice % 1 ? 2 : 0) : ''))}"${invLinked ? ' disabled' : ''}></div></div>
@@ -1343,13 +1356,45 @@ function vHasat() {
   ${rows ? `<ul class="list">${rows}</ul>` : '<p class="empty">Bu sezonda henüz hasat yok.</p>'}</section>`;
 }
 function kgPerKasa() { const l = inS(S.harvests).filter(x => x.kasa > 0 && x.kg > 0); return l.length ? sum(l, x => x.kg) / sum(l, x => x.kasa) : 0; }
+/* DENEYSEL · Fatura gelmeden tahmini para. Sadece gösterilir: hiçbir kayda, toplama, Excel'e ya da yedeğe girmez.
+   Fiyat: son faturadaki ürün fiyatı (bu telefonda elle değiştirilebilir). Kesinti: aynı faturada brütten nete kalan oran. */
+const TF_KEY = KEY + '.tahminFiyat';
+function tahminTaban() {
+  /* 0 fiyatlı satırlar (iade, numune) fiyat sayılmaz: fiyatı olan son faturanın, fiyatı olan son ürün satırı alınır */
+  const fiyatli = i => (i.lines || []).filter(l => isUrun(l) && Number(l.price) > 0);
+  const inv = S.invoices.filter(i => i.date && fiyatli(i).length && Number(i.gross) > 0 && Number(i.payable) > 0).sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
+  if (!inv) return null;
+  const l = fiyatli(inv), son = Number(l[l.length - 1].price);
+  let el = NaN; try { el = parse(localStorage.getItem(TF_KEY)); } catch (e) {}
+  return {fiyat: el > 0 ? el : son, son, elle: el > 0, oran: Number(inv.payable) / Number(inv.gross), no: inv.no, tarih: inv.date};
+}
+function tahminCard(wait, avg) {
+  const ana = wait.filter(s => s.to === 'ana'), t = tahminTaban();
+  if (!ana.length || !avg || !t || !(t.fiyat > 0)) return '';
+  const kasa = sum(ana, s => s.kasa), kg = kasa * avg, net = kg * t.fiyat * t.oran;
+  return `<div style="display:flex;align-items:center;gap:8px;margin:8px 0 4px;padding:8px 10px;border-radius:10px;background:var(--bg2, rgba(0,0,0,.04));font-size:14px">
+  <span style="flex:1;color:var(--mut)">Tahmini <small>(deneysel)</small>: ${num(kasa, 0)} kasa ≈ ${num(kg, 0)} kg ≈ <b style="color:inherit">${TL(net, 0)}</b> <small>· hesaba girmez</small></span>
+  <button type="button" class="sec" style="min-height:36px;font-size:13px;padding:0 10px" data-tfiyat="1" aria-label="Tahmin fiyatını değiştir">${TL(t.fiyat, t.fiyat % 1 ? 2 : 0)}/kg${t.elle ? ' ✎' : ''}</button></div>`;
+}
+function tahminFiyatDlg() {
+  const t = tahminTaban(); if (!t) return;
+  dialog(`<h3>Tahmin fiyatı</h3><p class="note" style="font-size:15px">Sadece tahmini göstermek için; hiçbir hesaba girmez, bu telefonda durur. Son fatura (${esc(fd(t.tarih))}): ${TL(t.son)} / kg, kesinti %${num((1 - t.oran) * 100, 1)}.</p>
+  <label for="tf-fiyat">TL / kg</label><input id="tf-fiyat" inputmode="decimal" placeholder="${esc(plain(t.son))}" value="${t.elle ? esc(plain(t.fiyat)) : ''}">
+  <div class="btns"><button class="sec" id="tf-sil">Son fatura fiyatı</button><button class="pri" id="tf-ok">Tamam</button></div>`, d => {
+    const set = v => { try { if (v > 0) localStorage.setItem(TF_KEY, String(v)); else localStorage.removeItem(TF_KEY); } catch (e) {} d.remove(); render(); };
+    d.querySelector('#tf-ok').onclick = () => set(parse(d.querySelector('#tf-fiyat').value));
+    d.querySelector('#tf-sil').onclick = () => set(0);
+    const inp = d.querySelector('#tf-fiyat'); inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); set(parse(inp.value)); } }; inp.focus();
+  });
+}
+document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-tfiyat]'); if (b) { e.preventDefault(); tahminFiyatDlg(); } });
 function shipCard() {
   const all = SH().filter(s => s.season === S.active && shipmentIsCurrent(s)), wait = all.filter(s => !s.no).sort((a, b) => b.date.localeCompare(a.date));
   const done = all.filter(s => s.no).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3), avg = kgPerKasa(), TO = {ana: HALCI(), ayri: AYRI() || 'Diğer alıcı'};
   const age = s => { const n = -dayDiff(s.date); return n <= 0 ? 'bugün götürüldü' : n + ' gün oldu'; };
-  return `<form class="card" id="fs" novalidate><div class="hd"><h3>Giden kasa</h3><span>${wait.length ? wait.length + ' fatura bekliyor' : 'Fatura bekleyen yok'}</span></div>
-  <p class="sub">Malı götürdüğün gün kaç kasa olduğunu yaz. Fatura gelince bu kasa sayısı o hasata kendiliğinden bağlanır; uygulama emin olamazsa "Faturaya bağla" ile sen seçersin. Toplamlara fatura gelince girer.</p>
-  ${wait.length ? `<ul class="list">${wait.map(s => `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span><span style="color:var(--warn);font-weight:700">Fatura bekleniyor</span> · ${age(s)}${avg ? ' · tahmini ' + num(s.kasa * avg, 0) + ' kg' : ''}${s.note ? ' · ' + esc(s.note) : ''}</span></div>${shipInvs(s).length ? `<button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shiplink="${esc(s.id)}">Faturaya<br>bağla</button>` : ''}<button type="button" class="sec" style="min-height:44px;font-size:14px" data-shipdel="${esc(s.id)}">Sil</button></li>`).join('')}</ul>` : ''}
+  return `<form class="card" id="fs" novalidate><div class="hd"><h3>Giden kasa${ib('kasa', !all.length)}</h3><span>${wait.length ? wait.length + ' fatura bekliyor' : 'Fatura bekleyen yok'}</span></div>
+  <p class="sub"${ix('kasa', !all.length)}>Malı götürdüğün gün kaç kasa olduğunu yaz. Fatura gelince bu kasa sayısı o hasata kendiliğinden bağlanır; uygulama emin olamazsa "Faturaya bağla" ile sen seçersin. Toplamlara fatura gelince girer.</p>
+  ${wait.length ? `<ul class="list">${wait.map(s => `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span><span style="color:var(--warn);font-weight:700">Fatura bekleniyor</span> · ${age(s)}${avg ? ' · tahmini ' + num(s.kasa * avg, 0) + ' kg' + (() => { const t = s.to === 'ana' && tahminTaban(); return t && t.fiyat > 0 ? ' ≈ ' + TL(s.kasa * avg * t.fiyat * t.oran, 0) : ''; })() : ''}${s.note ? ' · ' + esc(s.note) : ''}</span></div>${shipInvs(s).length ? `<button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shiplink="${esc(s.id)}">Faturaya<br>bağla</button>` : ''}<button type="button" class="sec" style="min-height:44px;font-size:14px" data-shipdel="${esc(s.id)}">Sil</button></li>`).join('')}</ul>${tahminCard(wait, avg)}` : ''}
   <div class="row2"><div><label for="s-date">Götürdüğün gün</label><input type="date" id="s-date" value="${today()}"></div>
   <div><label for="s-kasa">Kasa sayısı</label><input id="s-kasa" inputmode="numeric" placeholder="Örn. 120"></div></div>
   <div class="row2"><div><label for="s-to">Kime</label><select id="s-to"><option value="ana">${esc(HALCI())}</option>${AYRI() ? `<option value="ayri">${esc(AYRI())}</option>` : ''}</select></div>
@@ -1440,7 +1485,7 @@ function vMasraf() {
   const sorted = Object.entries(by).sort((a, b) => b[1] - a[1]), max = sorted[0]?.[1] || 1;
   const m = today().slice(0, 7), month = sum(t.e.filter(x => x.date && x.date.startsWith(m)), x => x.amount);
   const shown = [...t.e].sort(byDate).filter(x => ui.cat === 'Tümü' || x.cat === ui.cat);
-  return ro() + hero('Masraflar', 'Sezon boyunca yapılan her harcama.') +
+  return ro() + hero('Masraflar', 'Sezon boyunca yapılan her harcama. Masraf kayıtlarının üstündeki kategori düğmeleriyle tek bir kategoriyi süzebilirsin.', 'h-masraf') +
   `<div class="stats">${stat('Toplam masraf', TL(t.exp, 0), true, t.e.length + ' kalem')}${stat(MONTHS_L[new Date().getMonth()] + ' ayı', TL(month, 0), false, 'Bu ay girilen masraf')}</div>
   <section class="card"><h3>Kategoriler</h3><div class="bars">${sorted.map(([c, v]) => `<div class="bar"><span>${esc(c)}</span><b>${TL(v, 0)}</b><i style="--w:${(v / max * 100).toFixed(1)}%"></i></div>`).join('') || '<p class="empty">Henüz masraf yok.</p>'}</div></section>
   <form class="card" id="fe" novalidate>
@@ -1479,7 +1524,7 @@ function vTahsilat() {
   const t = totals(), ed = ui.edit && ui.edit.t === 'p' ? S.payments.find(x => x.id === ui.edit.id) : null;
   const type = ed ? (ui.ptypeId === ed.id ? ui.ptype : ed.type) : ui.ptype, parties = [...new Set(S.payments.map(x => x.party).filter(Boolean))];
   const list = [...t.p].sort(byDate);
-  return ro() + hero('Tahsilat', 'Halciden gelen nakit ve çekler.') +
+  return ro() + hero('Tahsilat', 'Halciden gelen nakit ve çekler. Çek tahsil edilince "Tahsil edildi" de; vadesi yaklaşan çekler Hasat sayfasında da uyarı olarak çıkar.', 'h-tahsilat') +
   `<div class="stats">${stat('Kalan alacak', TL(t.owed, 0), true, 'Net satış ' + TL(t.net, 0))}${stat('Alınan', TL(t.received, 0), false, 'Bekleyen çek ' + TL(t.pending, 0))}</div>
   ${dueCard()}${anaCard()}
   <form class="card" id="fp" novalidate>
@@ -1518,7 +1563,7 @@ function submitP() {
 function vSezon() {
   const cur = season(), open = S.seasons.find(s => !s.closed);
   const opens = S.seasons.filter(s => !s.closed);
-  return hero('Sezonlar', 'Her ekim döneminin hasadı, masrafı ve tahsilatı ayrı tutulur.') +
+  return hero('Sezonlar', 'Her ekim döneminin hasadı, masrafı ve tahsilatı ayrı tutulur.', 'h-sezon') +
   (opens.length > 1 ? `<div class="alert"><b>${opens.length} sezon aynı anda açık</b>${esc(opens.map(s => s.name).join(', '))}. İki telefonda aynı anda yeni sezon başlatılmış olabilir. Yeni kayıtlar şu an açık olan görüntülenen sezona girer.<div class="btns"><button class="sec" style="flex:1" data-act="season-merge">Açık sezonları birleştir</button></div></div>` : '') +
   `<section class="card"><h3>Görüntülenen sezon</h3>
     <label for="s-name">Sezon adı</label><input id="s-name" value="${esc(cur.name)}">
@@ -1539,7 +1584,7 @@ function anaCard() {
   const cash = sum(valid.filter(x => x.type === 'cash'), x => x.amount), chq = valid.filter(x => x.type === 'cheque');
   const chqIn = sum(chq.filter(x => x.status === 'collected'), x => x.amount), chqWait = sum(chq.filter(x => x.status === 'pending'), x => x.amount);
   const left = billed - cash - chqIn - chqWait, r = (a, b, c) => `<tr><td>${a}</td><td class="r"${c ? ` style="color:${c}"` : ''}>${b}</td></tr>`;
-  return `<section class="card"><div class="hd"><h3>${esc(HALCI())} hesabı</h3><span>${inv.length} fatura</span></div>
+  return `<section class="card"><div class="hd"><h3>${esc(HALCI())} hesabı${ib('ana')}</h3><span>${inv.length} fatura</span></div>
   <div class="inv" style="border:0;padding-top:6px"><table>
   ${r('Faturaların toplamı (net)', TL(billed))}
   ${r('Alınan nakit / havale', '−' + TL(cash))}
@@ -1550,7 +1595,7 @@ function anaCard() {
   ${r('Çekler tahsil edilince geçecek', TL(chqWait))}
   </table>
   ${fark(billed, t)}
-  <p style="margin-top:10px">Tahsilattaki tüm ödemeler ${esc(HALCI())} ödemesi sayılır.</p></div></section>`;
+  <p style="margin-top:10px"${ix('ana')}>Tahsilattaki tüm ödemeler ${esc(HALCI())} ödemesi sayılır.</p></div></section>`;
 }
 /* Faturaların toplamı ile hasat tablosunun neti neden farklı: faturadaki başka ürün (tabloya girmez) ve faturası henüz gelmemiş hasat, rakamıyla gösterilir */
 function otherShare(i) {
@@ -1571,7 +1616,7 @@ function fark(billed, t) {
   ${waitNet >= .01 ? r(`Faturası henüz gelmemiş ${wait.length} hasat`, '+' + TL(waitNet)) : ''}
   ${rest !== 0 ? r('Açıklanamayan fark<br><small>Elle girilen tutarları kontrol et</small>', (rest > 0 ? '+' : '−') + TL(Math.abs(rest))) : ''}
   ${r('<b>Hasat tablosundaki net satış</b>', '<b>' + TL(t.net) + '</b>')}
-  </table><p style="margin-top:6px">Yukarıdaki "Kalan borç" gelen faturalara göredir${other >= .01 ? ` (${U} dışı ürünün parası dahil)` : ''}. Hasat sayfasındaki "Kalan alacak" hasat tablosuna göredir. Aradaki fark ${TL(Math.abs(difference))}.</p>`;
+  </table><p style="margin-top:6px"${ix('ana')}>Yukarıdaki "Kalan borç" gelen faturalara göredir${other >= .01 ? ` (${U} dışı ürünün parası dahil)` : ''}. Hasat sayfasındaki "Kalan alacak" hasat tablosuna göredir. Aradaki fark ${TL(Math.abs(difference))}.</p>`;
 }
 function dueText(x) {
   if (!x.due) return {t: 'Vade tarihi girilmemiş', c: 'var(--mut)'};
@@ -1818,7 +1863,7 @@ function vAyri() {
   const l = [...activeAyri()].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
   const kg = sum(l, i => sum(i.lines, x => x.qty)), net = r2(sum(l, i => Number(i.payable))), tp = activeTpay(), got = r2(sum(tp, x => Number(x.amount))), left = r2(net - got);
   const belirsiz = ayri.filter(i => !activeAyriInv(i)).length;
-  return hero(esc(AYRI()), 'Bu alıcının faturaları ve ödemeleri, faturada nasıl yazıyorsa öyle.') +
+  return hero(esc(AYRI()), 'Bu alıcının faturaları ve ödemeleri, faturada nasıl yazıyorsa öyle. Hasat toplamlarına ve hesaplara girmez.', 'h-ayri') +
   `<div class="stats">${stat('Toplam kazanılan (net)', TL(net), true, l.length + ' fatura · kesintiler düşülmüş')}${stat('Toplam miktar', KG(kg), false, 'Tüm satırlar')}
   ${stat('Alınan para', TL(got), false, tp.length + ' ödeme')}${stat('Kalan alacak', TL(left), false, left < 0 ? 'Fazla ödeme alınmış' : 'Net − alınan para')}</div>
   ${belirsiz ? `<p class="note">${belirsiz} diğer alıcı faturası kimlik bilgisi bu hesaba uymadığı veya belirsiz olduğu için hesaba katılmadı; Excel ve yedekte saklanıyor.</p>` : ''}
@@ -2207,8 +2252,9 @@ function invCard() {
   const gmRow = `<div style="display:flex;gap:10px;align-items:center;margin-top:10px">${hasClaude || KOPRU() ? `<span class="sub" style="flex:1;color:var(--mut)">${esc(gm.state || (gm.at ? 'Gmail son kontrol ' + new Date(gm.at).toLocaleTimeString('tr-TR', {hour: '2-digit', minute: '2-digit'}) : 'Uygulama açılınca Gmail kontrol edilir'))}${gm.rej ? `<b style="display:block;color:var(--red)">${gm.rej} fatura eksik ya da bozuk bilgi (ya da açık sezon olmaması) yüzünden tabloya eklenmedi; sonraki kontrolde yeniden denenir.</b>` : ''}</span><button class="sec" style="min-height:44px;font-size:14px" data-gmail="1" ${gm.busy ? 'disabled' : ''}>Gmail'den kontrol et</button>` : '<span class="sub" style="flex:1;color:var(--mut)">E-postadan fatura almak için Menü → Ayarlar\'dan Gmail köprüsünü kur ya da uygulamayı Claude içinde aç.</span>'}</div>`;
   if (!inv.length) return VKN('halciVkn') ? `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları</h3><span>0 fatura</span></div><p class="sub" style="color:var(--mut);margin:6px 0 0">Henüz fatura yok. Halcinin e-faturaları Gmail'e geldikçe hasat tablosuna kendiliğinden eklenir.</p>${gmRow}</section>` : '';
   const kl = i => (i.left || []).filter(k => isUrun(i.lines[k])), pend = inv.filter(i => kl(i).length), last = [...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
-  return `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları</h3><span>${inv.length} fatura</span></div>
-  <p class="sub" style="color:var(--mut);margin:6px 0 0">Son fatura ${esc(last.no)} · ${fd(last.date)} · ${TL(Number(last.payable))}. Yeni faturalar e-postadan gelince tabloya kendiliğinden eklenir.</p>
+  return `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları${ib('fatura')}</h3><span>${inv.length} fatura</span></div>
+  <p class="sub" style="color:var(--mut);margin:6px 0 0">Son fatura ${esc(last.no)} · ${fd(last.date)} · ${TL(Number(last.payable))}</p>
+  <p class="sub" style="color:var(--mut);margin:6px 0 0"${ix('fatura')}>Yeni faturalar e-postadan gelince hasat tablosuna kendiliğinden eklenir. Kilosu birebir tutan hasata bağlanır; emin olunamazsa "Tabloya ekle" ile sorulur.${AYRI() ? ' ' + esc(AYRI()) + ' faturaları bu listeye ve hesaplara girmez.' : ''}</p>
   ${gmRow}
   ${(b => `<p class="sub" style="margin:8px 0 0;font-weight:700;color:${b.length ? 'var(--red)' : 'var(--gt)'}">${b.length ? '⚠ ' + b.length + ' faturada kesinti farkı var (yukarıda)' : chkList(inv, 'ana').length ? '✓ Kesinti kontrolü yapıldı · ' + chkList(inv, 'ana').length + ' fark görüldü' : '✓ Kesinti kontrolü: ' + inv.length + ' faturanın hepsi doğru'}</p>`)(unseen(inv, 'ana'))}
   <ul class="list" style="margin-top:8px">${[...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no)).slice(0, 5).map(i => { const r = invRows(i); return `<li><button class="it" data-chk="ana:${esc(invKey(i))}" style="flex:1"><div class="lm"><b>${fd(i.date)} · ${esc(r.any ? num(r.kg, 0) + ' kg' : (URUN() || 'ürün').toLocaleLowerCase('tr-TR') + ' yok')}</b><span>${esc(i.no)} · ${TL(Number(i.payable))}${checkInv(i, 'ana').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div></button><span style="font-weight:600;color:${!r.any ? 'var(--mut)' : r.ok ? 'var(--gt)' : 'var(--red)'}">${!r.any ? '—' : r.ok ? '✓ Tabloda' : '✗ Tabloda yok'}</span></li>`; }).join('')}</ul>

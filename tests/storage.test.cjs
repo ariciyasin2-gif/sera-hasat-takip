@@ -1480,3 +1480,29 @@ test('Sonradan girilen kasaya uygun iki fatura varsa kendiliğinden bağlanmaz',
   assert.equal(S.shipments[0].no, null);
   assert.ok(S.harvests.every(h => !h.kasa));
 });
+
+test('Tahmini para sadece gösterilir: 0 fiyatlı satırı atlar, kayda ve yedeğe girmez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'}; S.harvests = []; S.shipments = [];
+  b.api.importInvoice(inv('F1','2026-12-10',[{qty:780,price:70},{qty:0,price:0}],47611.2));
+  const h = S.harvests[0]; h.kasa = 78;
+  S.shipments.push({id:'g',season:'s1',date:'2026-12-15',kasa:63,to:'ana',skip:[],no:null});
+  b.v.vHasat(); b.api.save('test');
+  const kayit = b.store.get(key), yedek = b.api.fullBackup(), durum = JSON.stringify(S);
+  const html = b.v.vHasat();
+  assert.equal(JSON.stringify(S), durum);
+  assert.match(html, /Tahmini <small>\(deneysel\)<\/small>: 63 kasa ≈ 630 kg ≈ <b[^>]*>₺38\.455<\/b>/);
+  assert.match(html, /₺70\/kg/);
+  assert.equal(b.store.get(key), kayit);
+  assert.equal(b.api.fullBackup(), yedek);
+  assert.doesNotMatch(yedek, /tahmin/i);
+});
+
+test('Açıklamalar ⓘ arkasında, boşken açık; kayda girmez', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak'}; S.shipments = [];
+  assert.match(b.v.vHasat(), /data-infobox="kasa">Malı götürdüğün/);
+  S.shipments.push({id:'g',season:'s1',date:'2026-12-15',kasa:5,to:'ana',skip:[],no:null});
+  assert.match(b.v.vHasat(), /data-infobox="kasa" hidden>Malı götürdüğün/);
+  assert.match(b.v.vHasat(), /data-info="kasa"/);
+});

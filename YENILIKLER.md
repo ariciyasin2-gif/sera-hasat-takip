@@ -1,5 +1,11 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25.3
+
+- Tahmini para (deneysel): Faturası gelmemiş kasaların altında "Tahmini: 63 kasa ≈ 632 kg ≈ ₺44.057" gibi bir satır çıkar. Kasa başına kg kendi kayıtlarından, fiyat ve kesinti son faturadan alınır. Fiyatı satırın yanındaki düğmeden değiştirebilirsin; bu fiyat sadece o telefonda durur. Tahmin hiçbir hesaba, toplama, Excel'e ya da yedeğe girmez.
+- Açıklamalar ⓘ düğmesinde: Kartların ve sayfaların tepesindeki açıklama yazıları başlığın yanındaki ⓘ'ye taşındı; basınca açılır. Bir bölümde hiç kayıt yoksa açıklama açık gelir. Kalan borç, son fatura gibi rakamlar hep görünür.
+- Köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 25.2
 
 - Kasa, faturası geldikten sonra girilirse de kendiliğinden bağlanır: 1-7 gün sonraki, henüz kasa bağlanmamış tek bir uygun fatura varsa ona bağlanır. Birden çok aday varsa bağlanmaz, "Faturaya bağla" ile seçilir.
