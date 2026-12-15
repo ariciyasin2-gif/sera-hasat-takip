@@ -772,18 +772,40 @@ function linkShip(id, key) {
   const already = SH().filter(x => x.id !== id && x.to === s.to && String(x.no) === String(inv.no) &&
     (recVkn(x) && recVkn(inv) ? recVkn(x) === recVkn(inv) : s.to !== 'ayri' || (recName(x) && recName(inv) ? recName(x) === recName(inv) : true))).reduce((t, x) => t + Number(x.kasa), 0), kap = KASA(inv);
   if (kap > 0 && already + Number(s.kasa) > kap) return toast('Kasa sayısı faturadaki kap sayısını aşıyor; kasa bağlanmadı');
-  const no = inv.no; s.no = no; s.linkVkn = inv.vkn || null; s.linkName = inv.seller || null; s.matched = stamp();
-  if (s.to === 'ana') {
-    if (inv) { inv.ship = [...new Set([...(inv.ship || []), id])];
-      const ids = [...(inv.links || []).flatMap(L => L.harvestIds), ...(inv.added ? [inv.added] : [])];
-      if (ids.length === 1) { const h = S.harvests.find(x => x.id === ids[0]); if (h && (!h.kasa || h.kasaFrom === 'ship')) { h.kasa = shipsOf(inv).reduce((t, x) => t + Number(x.kasa), 0); h.kasaFrom = 'ship'; h.updated = stamp(); } } } }
-  const saved = save('Giden kasa faturaya bağlandı'); render(); if (saved) toast(num(s.kasa, 0) + ' kasa ' + no + ' faturasına bağlandı');
+  bindShip(s, inv);
+  const saved = save('Giden kasa faturaya bağlandı'); render(); if (saved) toast(num(s.kasa, 0) + ' kasa ' + inv.no + ' faturasına bağlandı');
+}
+/* Kasayı faturaya bağlar (kaydetmez). Faturadan kendiliğinden eklenen hasat, tek kasası bağlanınca kasanın götürüldüğü günü alır;
+   fatura önce gelip kasa sonra girildiğinde de hasat günü, kasa önce girilmiş gibi olur. "Bu fatura değil" bunu geri alır. */
+function bindShip(s, inv) {
+  s.no = inv.no; s.linkVkn = inv.vkn || null; s.linkName = inv.seller || null; s.matched = stamp();
+  if (s.to !== 'ana') return;
+  inv.ship = [...new Set([...(inv.ship || []), s.id])];
+  const ids = [...(inv.links || []).flatMap(L => L.harvestIds), ...(inv.added ? [inv.added] : [])];
+  if (ids.length !== 1) return;
+  const h = S.harvests.find(x => x.id === ids[0]); if (!h) return;
+  if (!h.kasa || h.kasaFrom === 'ship') { h.kasa = shipsOf(inv).reduce((t, x) => t + Number(x.kasa), 0); h.kasaFrom = 'ship'; h.updated = stamp(); }
+  if (h.id === inv.added && !h.dateFrom && h.date === inv.date && shipsOf(inv).length === 1 && s.date && s.date !== h.date) { h.date = s.date; h.dateFrom = 'ship'; h.updated = stamp(); }
+}
+/* Kasa, faturası çoktan gelmişken girildiyse: 1-7 gün sonraki, henüz hiç kasa bağlanmamış tek bir uygun fatura varsa ona bağlanır.
+   Birden çok aday varsa bağlanmaz; "Faturaya bağla" ile seçilir. */
+function autoShip(s) {
+  if (s.to !== 'ana' || s.no) return null;
+  const c = shipInvs(s).filter(i => {
+    if (days(i.date, s.date) < 1 || days(i.date, s.date) > 7 || closedS(invSeason(i))) return false;
+    if ((i.ship || []).length || SH().some(x => x !== s && x.to === 'ana' && String(x.no) === String(i.no))) return false;
+    const k = KASA(i); if (k > 0 && k !== Number(s.kasa)) return false;
+    const hd = (i.links || []).flatMap(L => L.harvestIds).map(x => (S.harvests.find(h => h.id === x) || {}).date).filter(Boolean);
+    return !hd.length || hd.some(d => Math.abs(days(s.date, d)) <= 1);
+  });
+  if (c.length !== 1) return null;
+  bindShip(s, c[0]); return c[0];
 }
 function shipLinkDlg(id) {
   const s = SH().find(x => x.id === id); if (!s) return;
   const l = shipInvs(s);
   dialog(`<h3>Hangi faturanın kasası?</h3><p class="note" style="font-size:15px">${fd(s.date)} · ${num(s.kasa, 0)} kasa. Uygulama emin olamadığı için kendisi bağlamadı.</p>
-  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KASA(i) ? ' · ' + num(KASA(i), 0) + ' kap' : ''} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(invKey(i))}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
+  ${l.length ? `<ul class="list">${l.map(i => `<li><div class="lm"><b>${fd(i.date)} · ${esc(i.no)}</b><span>${esc(num(sum(i.lines.filter(x => s.to !== 'ana' || isUrun(x)), x => x.qty), 0))} kg${KASA(i) ? ' · ' + num(KASA(i), 0) + ' kap' : ''}${(() => { const b = SH().filter(x => x.to === s.to && String(x.no) === String(i.no)).reduce((t, x) => t + Number(x.kasa), 0); return b ? ' · ' + num(b, 0) + ' kasa bağlı' : ''; })()} · ${TL(Number(i.payable), 0)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickinv="${esc(invKey(i))}">Bu fatura</button></li>`).join('')}</ul>` : '<p class="empty">Bu kasadan sonraki 10 günde uygun fatura yok.</p>'}
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-pickinv]').forEach(b => b.onclick = () => { d.remove(); linkShip(id, b.dataset.pickinv); }));
 }
 function matchAyriShips() {
@@ -1359,8 +1381,9 @@ function submitS() {
   if (!Number.isSafeInteger(k) || k < 1) return toast('Kasa sayısını pozitif bir tam sayı olarak girin');
   if (closedNo()) return toast('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   const to = $('#s-to').value; SH().push({id: uid(), season: S.active, date, kasa: k, to, toName: to === 'ayri' ? AYRI() || null : HALCI() || null, toVkn: to === 'ayri' ? VKN('ayriVkn') || null : VKN('halciVkn') || null, skip: to === 'ayri' ? activeAyri().filter(i => i.date >= date).map(i => i.no) : [], note: $('#s-note').value.trim() || null, no: null, created: stamp()});
-  if (!save('Giden kasa kaydedildi')) return;
-  render(); toast(num(k, 0) + ' kasa kaydedildi · fatura bekleniyor');
+  const inv = autoShip(SH()[SH().length - 1]);
+  if (!save(inv ? 'Giden kasa kaydedildi ve faturaya bağlandı' : 'Giden kasa kaydedildi')) return;
+  render(); toast(num(k, 0) + ' kasa kaydedildi · ' + (inv ? inv.no + ' faturasına bağlandı' : 'fatura bekleniyor'));
 }
 function keepHarvestNet(h, kg, price) {
   if (!h || h.net == null) return false;

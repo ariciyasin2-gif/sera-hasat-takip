@@ -1450,3 +1450,33 @@ test('Excel yedi sayfada sezon gösterir ve diğer alıcıya tahmini sezon atama
   assert.match(xml,/Belirtilmemiş/);
   assert.equal(S.tpay[0].season,undefined);
 });
+
+test('Fatura geldikten sonra girilen kasa tek uygun faturaya kendiliğinden bağlanır, hasat kasanın gününü alır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'}; S.harvests = []; S.shipments = [];
+  b.api.importInvoice(inv('F69','2026-12-12',[{qty:695,price:80}],48483.2,{notes:['Toplam Kap : 1']}));
+  b.api.importInvoice(inv('F920','2026-12-14',[{qty:920,price:80}],64179.2,{notes:['Toplam Kap : 1']}));
+  S.shipments.push({id:'eski',season:'s1',date:'2026-12-11',kasa:69,to:'ana',skip:[],no:null});
+  b.api.linkShip('eski','F69');
+  const h69 = S.harvests.find(x => x.kg === 695);
+  assert.equal(h69.date, '2026-12-11'); assert.equal(h69.dateFrom, 'ship'); assert.equal(h69.kasa, 69);
+  for (const [k,v] of Object.entries({date:'2026-12-12',to:'ana',note:'',kasa:'90'})) b.nodes['#s-'+k] = {value:v};
+  b.v.submitS();
+  const s = S.shipments.find(x => x.kasa === 90), h = S.harvests.find(x => x.kg === 920);
+  assert.equal(s.no, 'F920');
+  assert.equal(h.kasa, 90); assert.equal(h.date, '2026-12-12'); assert.equal(h.dateFrom, 'ship');
+  assert.equal(JSON.parse(b.store.get(key)).shipments.find(x => x.kasa === 90).no, 'F920');
+  b.api.unShip(s.id);
+  assert.equal(h.date, '2026-12-14'); assert.equal(h.kasa, null);
+});
+
+test('Sonradan girilen kasaya uygun iki fatura varsa kendiliğinden bağlanmaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'}; S.harvests = []; S.shipments = [];
+  b.api.importInvoice(inv('A1','2026-12-13',[{qty:500,price:80}],35000));
+  b.api.importInvoice(inv('A2','2026-12-14',[{qty:600,price:80}],42000));
+  for (const [k,v] of Object.entries({date:'2026-12-12',to:'ana',note:'',kasa:'50'})) b.nodes['#s-'+k] = {value:v};
+  b.v.submitS();
+  assert.equal(S.shipments[0].no, null);
+  assert.ok(S.harvests.every(h => !h.kasa));
+});

@@ -1,5 +1,12 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25.2
+
+- Kasa, faturası geldikten sonra girilirse de kendiliğinden bağlanır: 1-7 gün sonraki, henüz kasa bağlanmamış tek bir uygun fatura varsa ona bağlanır. Birden çok aday varsa bağlanmaz, "Faturaya bağla" ile seçilir.
+- Faturadan eklenen hasat, kasası sonradan bağlansa da kasanın götürüldüğü günü alır (fatura günü yerine). "Bu fatura değil" deyince eski haline döner.
+- "Hangi faturanın kasası?" listesinde her faturaya kaç kasanın zaten bağlı olduğu yazar.
+- Köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 25.1
 
 - Giden kasa faturaya bağlanamıyordu: ADL faturalarında "Toplam Kap" çoğu zaman 1 yazıyor (920 kg için bile). Uygulama bunu kasa sayısı sanıp "90 kasa, 1 kaptan fazla" diye bağlamayı reddediyordu. Artık kasa başına 40 kg'dan fazla düşen kap sayısı yok sayılıyor; kasa hem kendiliğinden hem "Faturaya bağla" ile bağlanıyor.
