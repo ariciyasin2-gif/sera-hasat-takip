@@ -1576,3 +1576,13 @@ test('Yenilikler kutusu eski kullanıcıya bir kez çıkar, yeni kullanıcıya h
   assert.doesNotMatch(y.v.vHasat(), /Uygulama güncellendi/);
   assert.equal(y.store.get(key + '.yeniGoruldu'), '25.4');
 });
+
+test('Yenilikler "görüldü" bilgisi ayarlarda tutulur: tarayıcı hafızası sıfırlansa da kutu tekrar çıkmaz, iki telefonda soru çıkmaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', yeniGoruldu:'25.4'};
+  assert.doesNotMatch(b.v.vHasat(), /Uygulama güncellendi/);
+  const base = {...state('x'), settings:{}}, mine = {...state('x'), settings:{yeniGoruldu:'25.4'}}, theirs = {...state('x'), settings:{yeniGoruldu:'25.10'}};
+  const r = b.api.merge3(base, mine, theirs);
+  assert.equal(r.data.settings.yeniGoruldu, '25.10');
+  assert.equal(r.clash.length, 0);
+});

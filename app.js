@@ -300,7 +300,8 @@ function invoiceMergeKey(rows) {
   };
 }
 const later = (a, b) => (a && b ? (String(a) > String(b) ? a : b) : a || b) ?? undefined;
-const SAUTO = {lastDrive: later, lastDriveXl: later, lastExport: later, kurulum: later, driveFails: (a, b) => b ?? a, driveFolder: (a, b) => b || a};
+const SAUTO = {lastDrive: later, lastDriveXl: later, lastExport: later, kurulum: later, driveFails: (a, b) => b ?? a, driveFolder: (a, b) => b || a,
+  yeniGoruldu: (a, b) => [a, b].filter(Boolean).sort((x, y) => String(x).localeCompare(String(y), undefined, {numeric: true})).pop()};
 /* base: iki cihazın en son ortak gördüğü bulut hali. Aynı kayıt iki yerde farklı değiştiyse birleştirilmez, çakışma sayılır. */
 /* pick: çakışan kayıt için kullanıcının seçimi ({'harvests:id': 'mine' | 'theirs'}). Seçilmeyen çakışma clash listesine girer. */
 function merge3(base, mine, theirs, pick = {}, tabs = false) {
@@ -2077,13 +2078,15 @@ function ayarDlg() {
   });
 }
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
-/* Yenilikler: güncellemeden sonra ilk açılışta bir kez çıkar, "Tamam" deyince bu telefonda bir daha çıkmaz.
-   Hiç kaydı olmayan yeni kullanıcıya hiç çıkmaz. Sadece bu telefonda tutulur; kayda, buluta, yedeğe girmez. */
+/* Yenilikler: güncellemeden sonra ilk açılışta bir kez çıkar, "Tamam" deyince bir daha çıkmaz.
+   "Görüldü" bilgisi kesinti uyarılarındaki gibi ayarlarda tutulur (buluta da gider, diğer telefonda da çıkmaz);
+   tarayıcı hafızası her açılışta sıfırlanan yerlerde (Claude içinde açılan uygulama gibi) de tekrar çıkmaz.
+   Hiç kaydı olmayan yeni kullanıcıya hiç çıkmaz. Hesaplara, toplamlara dokunmaz. */
 const YENI_SURUM = '25.4', YENI_KEY = KEY + '.yeniGoruldu';
 function yeniBanner() {
   if (DEMO) return '';
   let g = null; try { g = localStorage.getItem(YENI_KEY); } catch (e) { return ''; }
-  if (g === YENI_SURUM) return '';
+  if (g === YENI_SURUM || ST().yeniGoruldu === YENI_SURUM) return '';
   if (!CNT(S) || ST().ornek) { try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (e) {} return ''; }
   return `<div class="alert" id="yeni" style="background:var(--g2);color:inherit"><b style="display:block">Uygulama güncellendi · Yenilikler</b>
   <ul style="margin:6px 0 0;padding-left:18px">
@@ -2094,7 +2097,12 @@ function yeniBanner() {
   <p style="margin:6px 0 0">Güncelleme kendiliğinden gelir; bir şey yapman gerekmez. Kayıtların olduğu gibi duruyor.${KOPRU() ? ' Gmail köprüsünü yeniden kurman gerekmez.' : ''}</p>
   <div style="display:flex;justify-content:flex-end;margin-top:8px"><button type="button" class="sec" style="min-height:40px;padding:0 18px" data-yeni="1">Tamam</button></div></div>`;
 }
-document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-yeni]'); if (!b) return; e.preventDefault(); try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (er) {} const x = document.getElementById('yeni'); if (x) x.remove(); });
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-yeni]'); if (!b) return; e.preventDefault();
+  try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (er) {}
+  const x = document.getElementById('yeni'); if (x) x.remove();
+  if (ST().yeniGoruldu !== YENI_SURUM) { ST().yeniGoruldu = YENI_SURUM; save('Yenilikler görüldü'); }
+});
 const ornekBanner = () => ST().ornek ? `<div class="alert" style="background:var(--g2);color:inherit"><b>Örnek verilerle bakıyorsun</b>Buradaki kayıtların hepsi uydurma. Kendi kayıtlarına başlamak için Menü (•••) → Örnek verileri sil.</div>` : '';
 function ornekVeri() {
   const base = pd(today()), dd = n => { const d = new Date(base); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
