@@ -1506,3 +1506,58 @@ test('Açıklamalar ⓘ arkasında, boşken açık; kayda girmez', async () => {
   assert.match(b.v.vHasat(), /data-infobox="kasa" hidden>Malı götürdüğün/);
   assert.match(b.v.vHasat(), /data-info="kasa"/);
 });
+
+test('Kasa kilosu herkesin kendi kayıtlarından: 20 kg kasalıda tahmin 20 kg ile yapılır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'}; S.harvests = []; S.shipments = [];
+  b.api.importInvoice(inv('D1','2026-12-10',[{qty:1000,price:30}],26160));
+  S.harvests[0].kasa = 50;
+  S.shipments.push({id:'g',season:'s1',date:'2026-12-15',kasa:10,to:'ana',skip:[],no:null});
+  assert.match(b.v.vHasat(), /10 kasa ≈ 200 kg ≈ <b[^>]*>₺5\.232<\/b>/);
+});
+
+test('Faturası olmayan yeni kullanıcı tahmin için fiyat ve kasa kilosunu yazabilir', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', kesinti:10}; S.harvests = []; S.invoices = []; S.shipments = [{id:'g',season:'s1',date:'2026-12-15',kasa:20,to:'ana',skip:[],no:null}];
+  assert.match(b.v.vHasat(), /data-tfiyat="1">Yaz</);
+  b.store.set(key + '.tahminFiyat', '50'); b.store.set(key + '.tahminKasaKg', '15');
+  const durum = JSON.stringify(S), html = b.v.vHasat();
+  assert.match(html, /20 kasa ≈ 300 kg ≈ <b[^>]*>₺13\.500<\/b>/);
+  assert.equal(JSON.stringify(S), durum);
+});
+
+test('50 kg çuvalla çalışanda faturadaki gerçek kap sayısı kullanılır, ADL tipi "1 kap" yok sayılır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'}; S.harvests = [{id:'e',season:'s1',date:'2026-12-01',kg:2500,price:10,net:21800,kasa:50}]; S.shipments = [];
+  S.shipments.push({id:'fazla',season:'s1',date:'2026-12-10',kasa:25,to:'ana',skip:[],no:null});
+  b.api.importInvoice(inv('P1','2026-12-11',[{qty:1000,price:10}],8720,{notes:['Toplam Kap : 20']}));
+  assert.equal(S.shipments[0].no, null);           // 20 çuvallık faturaya 25 çuval bağlanmaz
+  b.api.linkShip('fazla','P1');
+  assert.equal(S.shipments[0].no, null);
+  S.shipments.push({id:'dogru',season:'s1',date:'2026-12-10',kasa:20,to:'ana',skip:[],no:null});
+  b.api.linkShip('dogru','P1');
+  assert.equal(S.shipments[1].no, 'P1');
+});
+
+test('Kilosu hiç tutmayan faturaya kasa kendiliğinden bağlanmaz, elle bağlanabilir', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'}; S.shipments = [];
+  S.harvests = [{id:'e',season:'s1',date:'2026-11-01',kg:1000,price:20,net:17440,kasa:100}]; // kasa ≈ 10 kg
+  b.api.importInvoice(inv('B1','2026-12-14',[{qty:1500,price:80}],104640));
+  for (const [k,v] of Object.entries({date:'2026-12-12',to:'ana',note:'',kasa:'30'})) b.nodes['#s-'+k] = {value:v};
+  b.v.submitS();                                    // 30 kasa ≈ 300 kg, fatura 1.500 kg
+  assert.equal(S.shipments[0].no, null);
+  b.api.linkShip(S.shipments[0].id, 'B1');          // elle seçilirse bağlanır
+  assert.equal(S.shipments[0].no, 'B1');
+});
+
+test('Fatura gelince tek bekleyen kasa, kilosu tutmuyorsa kendiliğinden bağlanmaz; tutuyorsa bağlanır', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1'};
+  S.harvests = [{id:'e',season:'s1',date:'2026-11-01',kg:1000,price:20,net:17440,kasa:100}];
+  S.shipments = [{id:'k30',season:'s1',date:'2026-12-12',kasa:30,to:'ana',skip:[],no:null}];
+  b.api.importInvoice(inv('C1','2026-12-13',[{qty:1500,price:80}],104640));
+  assert.equal(S.shipments[0].no, null);
+  b.api.importInvoice(inv('C2','2026-12-14',[{qty:310,price:80}],21626));
+  assert.equal(S.shipments[0].no, 'C2');
+});

@@ -743,6 +743,14 @@ function attachShips(inv, to, hd) {
 /* Kasa ancak emin olunca kendiliğinden bağlanır: faturadaki "Toplam Kap" tek bir kasa grubuna denk geliyorsa,
    bekleyen tek kasa varsa ya da her kasa faturadaki ayrı bir hasat gününe denk geliyorsa. Emin değilse bağlanmaz;
    kasa "Fatura bekleniyor"da kalır ve "Faturaya bağla" ile elle seçilir. */
+/* Kendiliğinden bağlamadan önce kilo makul mü: kayıtlardaki kasa ortalamasına göre faturadaki kilo, kasaların taşıyabileceğinin
+   yarısından az ya da iki katından fazlaysa bu kasa o faturanın değildir; bağlanmaz, "Faturaya bağla" ile elle seçilir.
+   Ortalama yoksa (yeni kullanıcı) bu kontrol yapılmaz. Elle bağlamada bu kontrol yoktur. */
+function kgTutar(inv, kasa) {
+  const avg = kgKasaOf(S.harvests), kg = sum((inv.lines || []).filter(isUrun), l => l.qty);
+  if (!(avg > 0) || !(kg > 0) || !(kasa > 0)) return true;
+  const r = kg / (kasa * avg); return r >= .5 && r <= 2;
+}
 function shipPick(inv, w, hd) {
   if (!w.length) return [];
   const kap = KASA(inv);
@@ -754,8 +762,9 @@ function shipPick(inv, w, hd) {
     if (hits.length === 1) return hits[0];
     return []; // Kap sayısı biliniyorsa tutmayan kasa grubu otomatik bağlanmaz.
   }
-  if (w.length === 1) return w;
-  if (hd && hd.length && w.length <= new Set(hd).size) return w;
+  const tutar = k => w[0].to !== 'ana' || kgTutar(inv, k); // diğer alıcının kasası farklı olabilir: kilo kontrolü sadece ana halcide
+  if (w.length === 1) return tutar(Number(w[0].kasa)) ? w : [];
+  if (hd && hd.length && w.length <= new Set(hd).size) return tutar(sum(w, s => s.kasa)) ? w : [];
   return [];
 }
 const shipInvs = s => (s.to === 'ana' ? S.invoices.filter(i => i.lines.some(isUrun)) : (shipmentIsCurrent(s) ? activeAyri() : [])).filter(i => {
@@ -795,6 +804,7 @@ function autoShip(s) {
     if (days(i.date, s.date) < 1 || days(i.date, s.date) > 7 || closedS(invSeason(i))) return false;
     if ((i.ship || []).length || SH().some(x => x !== s && x.to === 'ana' && String(x.no) === String(i.no))) return false;
     const k = KASA(i); if (k > 0 && k !== Number(s.kasa)) return false;
+    if (!k && !kgTutar(i, Number(s.kasa))) return false;
     const hd = (i.links || []).flatMap(L => L.harvestIds).map(x => (S.harvests.find(h => h.id === x) || {}).date).filter(Boolean);
     return !hd.length || hd.some(d => Math.abs(days(s.date, d)) <= 1);
   });
@@ -1355,36 +1365,51 @@ function vHasat() {
   <section class="card"><div class="hd"><h3>Hasat kayıtları</h3><span>${t.h.length} kayıt</span></div>
   ${rows ? `<ul class="list">${rows}</ul>` : '<p class="empty">Bu sezonda henüz hasat yok.</p>'}</section>`;
 }
-function kgPerKasa() { const l = inS(S.harvests).filter(x => x.kasa > 0 && x.kg > 0); return l.length ? sum(l, x => x.kg) / sum(l, x => x.kasa) : 0; }
+/* Kasa başına kg herkesin kendi kayıtlarından çıkar (10 kg, 20 kg, 30 kg kasa fark etmez): kasası bilinen hasatların kilosu / kasası.
+   Açık sezonda henüz yoksa önceki sezonlara bakılır. */
+const kgKasaOf = l => { l = l.filter(x => Number(x.kasa) > 0 && Number(x.kg) > 0); return l.length ? sum(l, x => x.kg) / sum(l, x => x.kasa) : 0; };
+function kgPerKasa() { return kgKasaOf(inS(S.harvests)) || kgKasaOf(S.harvests); }
 /* DENEYSEL · Fatura gelmeden tahmini para. Sadece gösterilir: hiçbir kayda, toplama, Excel'e ya da yedeğe girmez.
-   Fiyat: son faturadaki ürün fiyatı (bu telefonda elle değiştirilebilir). Kesinti: aynı faturada brütten nete kalan oran. */
-const TF_KEY = KEY + '.tahminFiyat';
+   Fiyat: son faturadaki ürün fiyatı; kesinti: aynı faturada brütten nete kalan oran (fatura yoksa Ayarlar'daki kesinti).
+   Kasa başına kg: kendi kayıtlarından. Fiyat da kasa kg'ı da bu telefonda elle değiştirilebilir; yeni kullanıcı ikisini yazarak başlar. */
+const TF_KEY = KEY + '.tahminFiyat', TK_KEY = KEY + '.tahminKasaKg';
+const lsNum = k => { try { const v = parse(localStorage.getItem(k)); return v > 0 ? v : 0; } catch (e) { return 0; } };
 function tahminTaban() {
   /* 0 fiyatlı satırlar (iade, numune) fiyat sayılmaz: fiyatı olan son faturanın, fiyatı olan son ürün satırı alınır */
   const fiyatli = i => (i.lines || []).filter(l => isUrun(l) && Number(l.price) > 0);
   const inv = S.invoices.filter(i => i.date && fiyatli(i).length && Number(i.gross) > 0 && Number(i.payable) > 0).sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
-  if (!inv) return null;
-  const l = fiyatli(inv), son = Number(l[l.length - 1].price);
-  let el = NaN; try { el = parse(localStorage.getItem(TF_KEY)); } catch (e) {}
-  return {fiyat: el > 0 ? el : son, son, elle: el > 0, oran: Number(inv.payable) / Number(inv.gross), no: inv.no, tarih: inv.date};
+  const son = inv ? Number(fiyatli(inv).slice(-1)[0].price) : 0, ef = lsNum(TF_KEY), ek = lsNum(TK_KEY), kv = kgPerKasa();
+  const kes = Number(KES()) || 0, oran = inv ? Number(inv.payable) / Number(inv.gross) : Math.max(0, 1 - kes / 100);
+  return {fiyat: ef || son, son, elle: !!ef, oran, tarih: inv ? inv.date : null, kg: ek || kv, kgVeri: kv, kgElle: !!ek};
 }
-function tahminCard(wait, avg) {
-  const ana = wait.filter(s => s.to === 'ana'), t = tahminTaban();
-  if (!ana.length || !avg || !t || !(t.fiyat > 0)) return '';
-  const kasa = sum(ana, s => s.kasa), kg = kasa * avg, net = kg * t.fiyat * t.oran;
-  return `<div style="display:flex;align-items:center;gap:8px;margin:8px 0 4px;padding:8px 10px;border-radius:10px;background:var(--bg2, rgba(0,0,0,.04));font-size:14px">
+function tahminCard(wait) {
+  const ana = wait.filter(s => s.to === 'ana'); if (!ana.length) return '';
+  const t = tahminTaban(), kasa = sum(ana, s => s.kasa), box = 'display:flex;align-items:center;gap:8px;margin:8px 0 4px;padding:8px 10px;border-radius:10px;background:var(--bg2, rgba(0,0,0,.04));font-size:14px';
+  if (!(t.kg > 0) || !(t.fiyat > 0)) return `<div style="${box}"><span style="flex:1;color:var(--mut)">Tahmini para <small>(deneysel)</small>: ${!(t.kg > 0) ? 'bir kasanın kaç kg geldiğini' : 'fiyatı'} yazarsan faturası gelmemiş kasaların tahmini parası burada görünür.</span>
+  <button type="button" class="sec" style="min-height:36px;font-size:13px;padding:0 10px" data-tfiyat="1">Yaz</button></div>`;
+  const kg = kasa * t.kg, net = kg * t.fiyat * t.oran;
+  return `<div style="${box}">
   <span style="flex:1;color:var(--mut)">Tahmini <small>(deneysel)</small>: ${num(kasa, 0)} kasa ≈ ${num(kg, 0)} kg ≈ <b style="color:inherit">${TL(net, 0)}</b> <small>· hesaba girmez</small></span>
-  <button type="button" class="sec" style="min-height:36px;font-size:13px;padding:0 10px" data-tfiyat="1" aria-label="Tahmin fiyatını değiştir">${TL(t.fiyat, t.fiyat % 1 ? 2 : 0)}/kg${t.elle ? ' ✎' : ''}</button></div>`;
+  <button type="button" class="sec" style="min-height:36px;font-size:13px;padding:0 10px" data-tfiyat="1" aria-label="Tahmin fiyatını ve kasa kilosunu değiştir">${TL(t.fiyat, t.fiyat % 1 ? 2 : 0)}/kg${t.elle || t.kgElle ? ' ✎' : ''}</button></div>`;
 }
 function tahminFiyatDlg() {
-  const t = tahminTaban(); if (!t) return;
-  dialog(`<h3>Tahmin fiyatı</h3><p class="note" style="font-size:15px">Sadece tahmini göstermek için; hiçbir hesaba girmez, bu telefonda durur. Son fatura (${esc(fd(t.tarih))}): ${TL(t.son)} / kg, kesinti %${num((1 - t.oran) * 100, 1)}.</p>
-  <label for="tf-fiyat">TL / kg</label><input id="tf-fiyat" inputmode="decimal" placeholder="${esc(plain(t.son))}" value="${t.elle ? esc(plain(t.fiyat)) : ''}">
-  <div class="btns"><button class="sec" id="tf-sil">Son fatura fiyatı</button><button class="pri" id="tf-ok">Tamam</button></div>`, d => {
-    const set = v => { try { if (v > 0) localStorage.setItem(TF_KEY, String(v)); else localStorage.removeItem(TF_KEY); } catch (e) {} d.remove(); render(); };
-    d.querySelector('#tf-ok').onclick = () => set(parse(d.querySelector('#tf-fiyat').value));
-    d.querySelector('#tf-sil').onclick = () => set(0);
-    const inp = d.querySelector('#tf-fiyat'); inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); set(parse(inp.value)); } }; inp.focus();
+  const t = tahminTaban();
+  dialog(`<h3>Tahmin ayarı</h3><p class="note" style="font-size:15px">Sadece tahmini göstermek için; hiçbir hesaba girmez, bu telefonda durur.${t.tarih ? ` Son fatura (${esc(fd(t.tarih))}): ${TL(t.son)} / kg, kesinti %${num((1 - t.oran) * 100, 1)}.` : ` Henüz fatura yok; kesinti Ayarlar'daki gibi %${num((1 - t.oran) * 100, 1)} alınır.`}</p>
+  <div class="row2"><div><label for="tf-fiyat">Fiyat (TL / kg)</label><input id="tf-fiyat" inputmode="decimal" placeholder="${t.son ? esc(plain(t.son)) : 'Örn. 80'}" value="${t.elle ? esc(plain(t.fiyat)) : ''}"></div>
+  <div><label for="tf-kg">Bir kasa kaç kg?</label><input id="tf-kg" inputmode="decimal" placeholder="${t.kgVeri ? esc(num(t.kgVeri, 1)) : 'Örn. 10'}" value="${t.kgElle ? esc(plain(t.kg)) : ''}"></div></div>
+  <p class="sub" style="color:var(--mut);margin-top:4px">${t.kgVeri ? `Kendi kayıtlarına göre bir kasa ortalama ${num(t.kgVeri, 1)} kg geliyor. ` : ''}${t.kgVeri || t.son ? 'Boş bıraktığın kutu için kayıtlardaki ve son faturadaki rakam kullanılır.' : 'İlk faturalar gelip kasalar bağlandıkça uygulama bu rakamları kendisi bulur; o zamana kadar sen yaz.'}</p>
+  <p class="err" id="tf-err"></p>
+  <div class="btns"><button class="sec" id="tf-sil">Elle yazılanları sil</button><button class="pri" id="tf-ok">Tamam</button></div>`, d => {
+    const put = (k, v) => { try { if (v > 0) localStorage.setItem(k, String(v)); else localStorage.removeItem(k); } catch (e) {} };
+    const ok = () => {
+      const fr = d.querySelector('#tf-fiyat').value.trim(), kr = d.querySelector('#tf-kg').value.trim(), f = parse(fr), k = parse(kr);
+      if ((fr && !(f > 0)) || (kr && !(k > 0))) { d.querySelector('#tf-err').textContent = 'Geçerli bir sayı yazın ya da kutuyu boş bırakın.'; return; }
+      put(TF_KEY, fr ? f : 0); put(TK_KEY, kr ? k : 0); d.remove(); render();
+    };
+    d.querySelector('#tf-ok').onclick = ok;
+    d.querySelector('#tf-sil').onclick = () => { put(TF_KEY, 0); put(TK_KEY, 0); d.remove(); render(); };
+    d.querySelectorAll('input').forEach(x => x.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
+    d.querySelector('#tf-fiyat').focus();
   });
 }
 document.addEventListener('click', e => { const b = e.target.closest && e.target.closest('[data-tfiyat]'); if (b) { e.preventDefault(); tahminFiyatDlg(); } });
@@ -1394,7 +1419,7 @@ function shipCard() {
   const age = s => { const n = -dayDiff(s.date); return n <= 0 ? 'bugün götürüldü' : n + ' gün oldu'; };
   return `<form class="card" id="fs" novalidate><div class="hd"><h3>Giden kasa${ib('kasa', !all.length)}</h3><span>${wait.length ? wait.length + ' fatura bekliyor' : 'Fatura bekleyen yok'}</span></div>
   <p class="sub"${ix('kasa', !all.length)}>Malı götürdüğün gün kaç kasa olduğunu yaz. Fatura gelince bu kasa sayısı o hasata kendiliğinden bağlanır; uygulama emin olamazsa "Faturaya bağla" ile sen seçersin. Toplamlara fatura gelince girer.</p>
-  ${wait.length ? `<ul class="list">${wait.map(s => `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span><span style="color:var(--warn);font-weight:700">Fatura bekleniyor</span> · ${age(s)}${avg ? ' · tahmini ' + num(s.kasa * avg, 0) + ' kg' + (() => { const t = s.to === 'ana' && tahminTaban(); return t && t.fiyat > 0 ? ' ≈ ' + TL(s.kasa * avg * t.fiyat * t.oran, 0) : ''; })() : ''}${s.note ? ' · ' + esc(s.note) : ''}</span></div>${shipInvs(s).length ? `<button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shiplink="${esc(s.id)}">Faturaya<br>bağla</button>` : ''}<button type="button" class="sec" style="min-height:44px;font-size:14px" data-shipdel="${esc(s.id)}">Sil</button></li>`).join('')}</ul>${tahminCard(wait, avg)}` : ''}
+  ${wait.length ? `<ul class="list">${wait.map(s => `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span><span style="color:var(--warn);font-weight:700">Fatura bekleniyor</span> · ${age(s)}${(() => { const t = s.to === 'ana' ? tahminTaban() : null, kk = t ? t.kg : avg; return kk > 0 ? ' · tahmini ' + num(s.kasa * kk, 0) + ' kg' + (t && t.fiyat > 0 ? ' ≈ ' + TL(s.kasa * kk * t.fiyat * t.oran, 0) : '') : ''; })()}${s.note ? ' · ' + esc(s.note) : ''}</span></div>${shipInvs(s).length ? `<button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shiplink="${esc(s.id)}">Faturaya<br>bağla</button>` : ''}<button type="button" class="sec" style="min-height:44px;font-size:14px" data-shipdel="${esc(s.id)}">Sil</button></li>`).join('')}</ul>${tahminCard(wait)}` : ''}
   <div class="row2"><div><label for="s-date">Götürdüğün gün</label><input type="date" id="s-date" value="${today()}"></div>
   <div><label for="s-kasa">Kasa sayısı</label><input id="s-kasa" inputmode="numeric" placeholder="Örn. 120"></div></div>
   <div class="row2"><div><label for="s-to">Kime</label><select id="s-to"><option value="ana">${esc(HALCI())}</option>${AYRI() ? `<option value="ayri">${esc(AYRI())}</option>` : ''}</select></div>
@@ -1686,8 +1711,8 @@ function checkInv(i, kind) {
    Her kesinti iki ölçüyle karşılaştırılır: brütün yüzdesi ve kap başına tutar; diğer faturalarda hangisi sabitse o kullanılır. */
 const KAP = i => { const n = (i.notes || []).map(x => String(x).match(/Toplam Kap\s*:\s*([\d.,]+)/)).find(Boolean); return n ? parse(n[1]) : 0; };
 /* Kasa eşleştirmede kap sayısına ancak gerçek kasa sayısı gibi duruyorsa güvenilir. ADL'nin faturalarında "Toplam Kap" çoğu zaman 1 ya da 2'dir
-   (920 kg için 1 kap); bu kasa sayısı değildir. Kasa başına 40 kg'dan fazla düşüyorsa kap sayısı bilinmiyor sayılır. */
-const KASA = i => { const k = KAP(i), kg = sum(i.lines || [], x => x.qty); return k > 0 && (!(kg > 0) || kg / k <= 40) ? k : 0; };
+   (920 kg için 1 kap); bu kasa sayısı değildir. Kasa başına 40 kg'dan (ya da kayıtlardaki kasa ortalamasının iki katından, hangisi büyükse) fazla düşüyorsa kap sayısı bilinmiyor sayılır; 50 kg'lık çuvalla çalışanda sınır kendi ortalamasına göre yükselir. */
+const KASA = i => { const k = KAP(i), kg = sum(i.lines || [], x => x.qty); return k > 0 && (!(kg > 0) || kg / k <= Math.max(40, 2 * kgKasaOf(S.harvests))) ? k : 0; };
 function usualDed(i, list) {
   const o = list.filter(x => x && x.no !== i.no && Number(x.gross) > 0 && Array.isArray(x.deductions)), P = [], g = Number(i.gross), k = KAP(i);
   if (o.length < 3 || !(g > 0)) return P;

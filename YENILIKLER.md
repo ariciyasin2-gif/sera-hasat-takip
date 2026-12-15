@@ -1,5 +1,13 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25.4
+
+- Kasa ağırlığı herkesin kendisine göre: Tahmin, kasa başına kiloyu kendi kayıtlarından bulur (10, 20, 30 kg kasa fark etmez). Açık sezonda henüz kasa bilgisi yoksa önceki sezonlara bakılır.
+- Tahmin ayarı penceresine "Bir kasa kaç kg?" kutusu eklendi. Faturası henüz gelmemiş yeni kullanıcı da fiyatı ve kasa kilosunu yazarak tahmini görebilir; fatura yoksa kesinti Ayarlar'daki orandan alınır.
+- Faturadaki "Toplam Kap" sınırı sabit 40 kg değil: kasa ortalamasının iki katı daha büyükse o kullanılır. 50 kg'lık çuvalla çalışanda faturadaki gerçek çuval sayısı da kontrol edilir.
+- Kasa kendiliğinden bağlanmadan önce kilo kontrol edilir: faturadaki kilo, kasaların kendi ortalamanla taşıyacağının yarısından az ya da iki katından fazlaysa bağlanmaz; "Faturaya bağla" ile sen seçersin.
+- Köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 25.3
 
 - Tahmini para (deneysel): Faturası gelmemiş kasaların altında "Tahmini: 63 kasa ≈ 632 kg ≈ ₺44.057" gibi bir satır çıkar. Kasa başına kg kendi kayıtlarından, fiyat ve kesinti son faturadan alınır. Fiyatı satırın yanındaki düğmeden değiştirebilirsin; bu fiyat sadece o telefonda durur. Tahmin hiçbir hesaba, toplama, Excel'e ya da yedeğe girmez.
