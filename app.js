@@ -710,6 +710,8 @@ document.addEventListener('focusout', () => setTimeout(() => { if (deferred && !
 const DED = {HKSKOMISYON: 'Komisyon', HKSKOMISYONKDV: 'Komisyon KDV', HKSGVTEVKIFAT: 'Gelir vergisi stopajı', HKSDIGERMASRAFLAR: 'Diğer masraflar', HKSDIGERKDV: 'Diğer masraf KDV', HKSRUSUM: 'Hal rüsumu', HKSBAGKUR: 'Bağkur kesintisi', HKSBAGKURTEVKIFAT: 'Bağ-Kur prim kesintisi', HKSBORSA: 'Borsa tescil'};
 const days = (a, b) => Math.round((pd(a) - pd(b)) / 864e5);
 function claimedIds() { const c = new Set(); S.invoices.forEach(i => { (i.links || []).forEach(l => l.harvestIds.forEach(x => c.add(x))); if (i.added) c.add(i.added); }); return c; }
+/* Faturasız, elle girilmiş, aynı halciye 0-7 gün önce yazılmış hasatlar: fatura büyük olasılıkla bunlardan birinindir */
+const elleAday = (inv, claimed = claimedIds()) => S.harvests.filter(h => !claimed.has(h.id) && !h.invoiceNo && !closedS(h.season) && h.date && days(inv.date, h.date) >= 0 && days(inv.date, h.date) <= 7 && (!h.kime || norm(h.kime) === norm(HALCI())));
 function linkInvoice(inv) {
   const claimed = claimedIds(), links = [], left = [];
   let review = false;
@@ -727,6 +729,9 @@ function linkInvoice(inv) {
     if (alt.length === 1) { claimed.add(alt[0].id); links.push({line: li, harvestIds: [alt[0].id], fiyat: true}); }
     else {
       if (alt.length || cand.some(h => !claimed.has(h.id) && Math.abs(Number(h.kg) - q) < 1e-6)) review = true;
+      /* Kilo ya da fiyat tutmasa da (elle 900 kg, halde 920 kg) bu günlerde elle girilmiş faturasız bir hasat varsa fatura büyük olasılıkla onundur.
+         Yeni hasat kendiliğinden eklenmez, yoksa aynı satış iki kez sayılır; "Hasata bağla" ya da "Tabloya ekle" ile sorulur. */
+      else if (elleAday(inv, claimed).length) review = true;
       left.push(li);
     }
   });
@@ -829,6 +834,40 @@ function matchAyriShips() {
   let n = 0;
   [...activeAyri()].sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no)).forEach(i => { if (used.has(key(i)) || !i.date) return; const ids = attachShips(i, 'ayri'); if (ids.length) { used.add(key(i)); n += ids.length; } });
   if (n) { save('Giden kasa ' + AYRI() + ' faturasıyla eşleşti'); soft(); }
+}
+/* Bekleyen fatura satırlarını kullanıcının seçtiği elle girilmiş hasata bağlar. Hasadın kilosu, fiyatı ve neti faturadan alınır;
+   eski değerler kgOld, priceOld, netOld olarak saklanır. Elle yazılmış net değiştirilmez. */
+function linkLeft(key, hid) {
+  const inv = S.invoices.find(i => invKey(i) === key), h = S.harvests.find(x => x.id === hid);
+  if (!inv || !h) return false;
+  const ls = (inv.left || []).filter(k => isUrun(inv.lines[k]) && Number(inv.lines[k].qty) > 0);
+  if (!ls.length || !elleAday(inv).some(x => x.id === hid)) { toast('Bu hasat bu faturaya bağlanamaz'); return false; }
+  const whole = !(inv.links || []).length && !inv.added && inv.lines.every(isUrun) && ls.length === inv.lines.length;
+  const net = whole ? Number(inv.payable) : payShare(sum(ls, k => inv.lines[k].amount), inv);
+  const kg = sum(ls, k => inv.lines[k].qty), prices = [...new Set(ls.map(k => Number(inv.lines[k].price)))];
+  inv.links = [...(inv.links || []), ...ls.map(k => ({line: k, harvestIds: [h.id], elle: true}))];
+  inv.left = (inv.left || []).filter(k => !ls.includes(k));
+  if (Math.abs(Number(h.kg) - kg) > 1e-6) { h.kgOld = h.kg; h.kg = kg; h.kgFrom = 'fatura'; }
+  if (prices.length === 1 && Number(h.price) !== prices[0]) { h.priceOld = h.price; h.price = prices[0]; h.priceFrom = 'fatura'; }
+  if (!(h.netFrom === 'manual' || h.netManual === true)) {
+    if (Math.abs(Number(h.net) - net) > .005) h.netOld = h.net;
+    h.net = net; if ('netTotal' in h) h.netTotal = net; h.netFrom = 'fatura';
+  }
+  h.updated = stamp();
+  if (!(inv.ship || []).length) { inv.ship = attachShips(inv, 'ana', [h.date]);
+    if (inv.ship.length && !h.kasa) { h.kasa = shipsOf(inv).reduce((t, s) => t + Number(s.kasa), 0); h.kasaFrom = 'ship'; } }
+  return true;
+}
+function leftLinkDlg(key) {
+  const inv = S.invoices.find(i => invKey(i) === key); if (!inv) return;
+  const ls = (inv.left || []).filter(k => isUrun(inv.lines[k])), l = elleAday(inv).sort(byDate);
+  dialog(`<h3>Bu fatura hangi hasatın?</h3><p class="note" style="font-size:15px">${fd(inv.date)} · ${esc(inv.no)} · ${esc(num(sum(ls, k => inv.lines[k].qty), 0))} kg. Kilo ya da fiyat elle girdiğin hasatla birebir tutmadığı için uygulama kendisi bağlamadı.</p>
+  ${l.length ? `<ul class="list">${l.map(h => `<li><div class="lm"><b>${fd(h.date)} · ${esc(num(Number(h.kg), 0))} kg</b><span>${h.price != null && h.price !== '' ? TL(Number(h.price)) + '/kg' : 'fiyat yok'}${h.kasa ? ' · ' + esc(num(Number(h.kasa), 0)) + ' kasa' : ''}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-pickh="${esc(h.id)}">Bu hasat</button></li>`).join('')}</ul>` : '<p class="note">Bağlanabilecek elle girilmiş hasat yok.</p>'}
+  <p class="note">Bağlarsan hasadın kilosu, fiyatı ve neti faturadakiyle değişir. Hiçbiri değilse kapatıp "Tabloya ekle" ile yeni hasat olarak ekle.</p>
+  <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => d.querySelectorAll('[data-pickh]').forEach(b => b.onclick = () => {
+    d.remove(); if (!linkLeft(key, b.dataset.pickh)) return;
+    const saved = save('Fatura elle girilen hasata bağlandı'); render(); if (saved) toast('Fatura hasata bağlandı');
+  }));
 }
 function harvestFromLines(inv, idx, net) {
   const ls = idx.map(i => inv.lines[i]), prices = [...new Set(ls.map(l => Number(l.price)))], created = stamp();
@@ -2179,6 +2218,7 @@ document.addEventListener('click', e => {
   if (b.dataset.shiplink) { shipLinkDlg(b.dataset.shiplink); return; }
   if (b.dataset.shipdel) { deleteShip(b.dataset.shipdel); return; }
   if (b.dataset.gmail) { gmailCheck(true); return; }
+  if (b.dataset.linkleft) { leftLinkDlg(b.dataset.linkleft); return; }
   if (b.dataset.addinv) { const i = S.invoices.find(i => invKey(i) === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
     i.left = i.left.filter(k => isUrun(i.lines[k]));
     const sameAll = !i.links.length && i.lines.every(isUrun), net = sameAll ? Number(i.payable) : payShare(i.left.reduce((t, k) => t + Number(i.lines[k].amount), 0), i);
@@ -2291,11 +2331,11 @@ function invCard() {
   const kl = i => (i.left || []).filter(k => isUrun(i.lines[k])), pend = inv.filter(i => kl(i).length), last = [...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
   return `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları${ib('fatura')}</h3><span>${inv.length} fatura</span></div>
   <p class="sub" style="color:var(--mut);margin:6px 0 0">Son fatura ${esc(last.no)} · ${fd(last.date)} · ${TL(Number(last.payable))}</p>
-  <p class="sub" style="color:var(--mut);margin:6px 0 0"${ix('fatura')}>Yeni faturalar e-postadan gelince hasat tablosuna kendiliğinden eklenir. Kilosu birebir tutan hasata bağlanır; emin olunamazsa "Tabloya ekle" ile sorulur.${AYRI() ? ' ' + esc(AYRI()) + ' faturaları bu listeye ve hesaplara girmez.' : ''}</p>
+  <p class="sub" style="color:var(--mut);margin:6px 0 0"${ix('fatura')}>Yeni faturalar e-postadan gelince hasat tablosuna kendiliğinden eklenir. Kilosu birebir tutan hasata bağlanır. Aynı günlerde elle girdiğin bir hasat varsa ama kilo ya da fiyat tutmuyorsa kendiliğinden eklenmez; "Hasata bağla" ya da "Tabloya ekle" ile sorulur.${AYRI() ? ' ' + esc(AYRI()) + ' faturaları bu listeye ve hesaplara girmez.' : ''}</p>
   ${gmRow}
   ${(b => `<p class="sub" style="margin:8px 0 0;font-weight:700;color:${b.length ? 'var(--red)' : 'var(--gt)'}">${b.length ? '⚠ ' + b.length + ' faturada kesinti farkı var (yukarıda)' : chkList(inv, 'ana').length ? '✓ Kesinti kontrolü yapıldı · ' + chkList(inv, 'ana').length + ' fark görüldü' : '✓ Kesinti kontrolü: ' + inv.length + ' faturanın hepsi doğru'}</p>`)(unseen(inv, 'ana'))}
   <ul class="list" style="margin-top:8px">${[...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no)).slice(0, 5).map(i => { const r = invRows(i); return `<li><button class="it" data-chk="ana:${esc(invKey(i))}" style="flex:1"><div class="lm"><b>${fd(i.date)} · ${esc(r.any ? num(r.kg, 0) + ' kg' : (URUN() || 'ürün').toLocaleLowerCase('tr-TR') + ' yok')}</b><span>${esc(i.no)} · ${TL(Number(i.payable))}${checkInv(i, 'ana').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div></button><span style="font-weight:600;color:${!r.any ? 'var(--mut)' : r.ok ? 'var(--gt)' : 'var(--red)'}">${!r.any ? '—' : r.ok ? '✓ Tabloda' : '✗ Tabloda yok'}</span></li>`; }).join('')}</ul>
-  ${pend.length ? `<ul class="list" style="margin-top:8px">${pend.map(i => `<li><div class="lm"><b>${kl(i).map(k => esc(num(Number(i.lines[k].qty), 0) + ' kg ' + i.lines[k].item)).join(', ')}</b><span>${esc(i.no)} · ${fd(i.date)} · tabloda yok</span></div><button class="sec" style="min-height:44px;font-size:14px" data-addinv="${esc(invKey(i))}">Tabloya ekle</button></li>`).join('')}</ul>` : ''}</section>`;
+  ${pend.length ? `<ul class="list" style="margin-top:8px">${pend.map(i => `<li><div class="lm"><b>${kl(i).map(k => esc(num(Number(i.lines[k].qty), 0) + ' kg ' + i.lines[k].item)).join(', ')}</b><span>${esc(i.no)} · ${fd(i.date)} · tabloda yok</span></div>${elleAday(i).length ? `<button class="sec" style="min-height:44px;font-size:14px" data-linkleft="${esc(invKey(i))}">Hasata bağla</button>` : ''}<button class="sec" style="min-height:44px;font-size:14px" data-addinv="${esc(invKey(i))}">Tabloya ekle</button></li>`).join('')}</ul>` : ''}</section>`;
 }
 function hDetail(id) {
   const x = S.harvests.find(x => x.id === id); if (!x) return;

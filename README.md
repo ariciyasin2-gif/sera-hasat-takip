@@ -174,7 +174,7 @@ Bir kere yapılacaklar:
   - **Konuda geçen kelime**
   - **Kaç gün geriye** bakılacağı (boş bırakırsan 14 gün)
 - Faturadaki vergi numarası halcininkiyle aynıysa fatura hasat tablosuna eklenir. İkinci alıcınınkiyle aynıysa onun sekmesine gider. Başka faturalara dokunmaz.
-- Fatura, aynı fiyat ve aynı kiloda elle girdiğin bir hasatla eşleşirse ona bağlanır. Eşleşmezse yeni hasat olarak eklenir.
+- Fatura, aynı fiyat ve aynı kiloda elle girdiğin bir hasatla eşleşirse ona bağlanır. Fatura gününden 0-7 gün önce elle girdiğin faturasız bir hasat varsa ama kilo ya da fiyat tutmuyorsa (ör. elle 900 kg, halde 920 kg), fatura kendiliğinden yeni hasat olarak eklenmez; aynı satış iki kez sayılmasın diye "Hasata bağla" ya da "Tabloya ekle" ile sorulur. Böyle bir hasat yoksa fatura yeni hasat olarak eklenir.
 - Faturada başka ürün satırları da varsa, sadece senin ürününün satırları hasat tablosuna girer.
 - Hal faturalarındaki kesintiler (komisyon, KDV, stopaj, rüsum, Bağ-Kur…) Türkçe adlarıyla gösterilir.
 
