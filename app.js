@@ -1334,7 +1334,7 @@ function vHasat() {
   const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kime ? esc(x.kime) + ' · ' : ''}${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
   const lastPrice = list.find(x => x.price)?.price;
   const k = KES();
-  return ro() + yeniBanner() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
+  return ro() + ornekBanner() + dueBanner() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
   `<div class="stats">${stat('Toplam hasat', KG(t.kg), true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>
   <button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
   <div class="mini${ui.more ? '' : ' hid'}">
@@ -2078,31 +2078,17 @@ function ayarDlg() {
   });
 }
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
-/* Yenilikler: güncellemeden sonra ilk açılışta bir kez çıkar, "Tamam" deyince bir daha çıkmaz.
-   "Görüldü" bilgisi kesinti uyarılarındaki gibi ayarlarda tutulur (buluta da gider, diğer telefonda da çıkmaz);
-   tarayıcı hafızası her açılışta sıfırlanan yerlerde (Claude içinde açılan uygulama gibi) de tekrar çıkmaz.
-   Hiç kaydı olmayan yeni kullanıcıya hiç çıkmaz. Hesaplara, toplamlara dokunmaz. */
-const YENI_SURUM = '25.4', YENI_KEY = KEY + '.yeniGoruldu';
-function yeniBanner() {
-  if (DEMO) return '';
-  let g = null; try { g = localStorage.getItem(YENI_KEY); } catch (e) { return ''; }
-  if (g === YENI_SURUM || ST().yeniGoruldu === YENI_SURUM) return '';
-  if (!CNT(S) || ST().ornek) { try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (e) {} return ''; }
-  return `<div class="alert" id="yeni" style="background:var(--g2);color:inherit"><b style="display:block">Uygulama güncellendi · Yenilikler</b>
+// Yalnızca menüden açılır. Eski görüldü işaretleri olduğu gibi kalır.
+function yeniliklerDlg() {
+  dialog(`<h3>Yenilikler · 25.4</h3>
   <ul style="margin:6px 0 0;padding-left:18px">
   <li>Kasayı fatura geldikten sonra girsen de uygun fatura varsa kendiliğinden bağlanır. Hasadın tarihi kasayı götürdüğün gün olur.</li>
   <li>Faturası gelmemiş kasaların tahmini parası "Giden kasa"nın altında görünür. Sadece tahmindir, hiçbir hesaba girmez.</li>
   <li>Açıklamalar başlıkların yanındaki ⓘ düğmesinde; okumak için ona bas.</li>
   <li>Faturada "Toplam Kap: 1" yazınca kasa bağlanamıyordu, düzeldi.</li></ul>
   <p style="margin:6px 0 0">Güncelleme kendiliğinden gelir; bir şey yapman gerekmez. Kayıtların olduğu gibi duruyor.${KOPRU() ? ' Gmail köprüsünü yeniden kurman gerekmez.' : ''}</p>
-  <div style="display:flex;justify-content:flex-end;margin-top:8px"><button type="button" class="sec" style="min-height:40px;padding:0 18px" data-yeni="1">Tamam</button></div></div>`;
+  <div class="btns"><button type="button" class="sec" data-close>Tamam</button></div>`);
 }
-document.addEventListener('click', e => {
-  const b = e.target.closest && e.target.closest('[data-yeni]'); if (!b) return; e.preventDefault();
-  try { localStorage.setItem(YENI_KEY, YENI_SURUM); } catch (er) {}
-  const x = document.getElementById('yeni'); if (x) x.remove();
-  if (ST().yeniGoruldu !== YENI_SURUM) { ST().yeniGoruldu = YENI_SURUM; save('Yenilikler görüldü'); }
-});
 const ornekBanner = () => ST().ornek ? `<div class="alert" style="background:var(--g2);color:inherit"><b>Örnek verilerle bakıyorsun</b>Buradaki kayıtların hepsi uydurma. Kendi kayıtlarına başlamak için Menü (•••) → Örnek verileri sil.</div>` : '';
 function ornekVeri() {
   const base = pd(today()), dd = n => { const d = new Date(base); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
@@ -2388,6 +2374,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
     <button id="m-ay">Ayarlar<small>Ürün, halci, kesinti oranı, sera alanı, e-fatura · ${esc([URUN(), ST().halci ? HALCI() : '', '%' + num(ST().kesinti || 0, 1)].filter(Boolean).join(' · '))}</small></button>
     <button id="m-ab">Otomatik yedekler<small>${db ? 'Her gün buluta kendiliğinden alınır' : 'Her gün bu telefonda kendiliğinden alınır'} · geri dönmek için</small></button>
     <button id="m-tr">Silinen kayıtlar<small>${(S.trash || []).length} kayıt · geri getirilebilir</small></button>
+    <button id="m-yeni">Yenilikler<small>Son güncellemede neler değişti?</small></button>
     ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${ST().lastDrive ? 'son ' + fd(ST().lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
     <button id="m-bk">Telefona yedek al<small>Tüm sezonlar, tek dosya (.json) · ${ST().lastExport ? 'son ' + fd(ST().lastExport) : 'henüz alınmadı'}</small></button>
     <button id="m-rs">Yedekten geri yükle<small>Bu telefondaki kayıtların yerine geçer</small></button>
@@ -2401,6 +2388,7 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
   <p class="note">Sera Hasat Takip ücretsiz ve açık kaynaklıdır. Hesaplar bilgi amaçlıdır, muhasebecinin yerine geçmez. Kesinti oranları zamanla değişebilir; faturanı kontrol et.</p>
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => {
   const on = (q, fn) => { const x = d.querySelector(q); if (x) x.onclick = () => { d.remove(); fn(); }; };
+  on('#m-yeni', yeniliklerDlg);
   on('#m-ay', ayarDlg); on('#m-ab', backupsDlg); on('#m-tr', trashDlg); on('#m-bk', exportBackup); on('#m-gd', () => driveBackup(true)); on('#m-os', ornekSil);
   d.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { d.remove(); exportCsv(b.dataset.x); });
   d.querySelector('#m-xl').onclick = () => { d.remove(); exportXlsx(); };

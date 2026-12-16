@@ -27,11 +27,18 @@ async function boot({ raw = JSON.stringify(state('local')), store = new Map([[ke
                       fail = '', cloud = false, withGet = false, transactions = true, lease = null, now = () => Date.now() } = {}) {
   const events = {}, nodes = {}, notices = [], writes = [], downloads = [];
   const node = () => ({ classList: { add: noop, remove: noop, toggle: noop }, style: {},
-    append: noop, remove: noop, setAttribute: noop, addEventListener: noop, querySelector: node });
+    append: noop, remove: noop, setAttribute: noop, addEventListener(name, fn) { if (this.className === 'dlg') this[name] = fn; }, querySelector: node, querySelectorAll: () => [] });
   const document = {
     querySelector: q => q === '.toast' || q === '.dlg' || q === '#fa' ? null : nodes[q] ??= node(),
     querySelectorAll: () => [], createElement: node, addEventListener: noop,
-    body: { append: t => notices.push(t.innerHTML) }
+    body: { append(t) {
+      notices.push(t.innerHTML);
+      if (t.className === 'dlg') {
+        nodes.dialog = t;
+        t.querySelector = q => nodes[q] ??= node();
+        t.remove = () => { t.removed = true; };
+      }
+    } }
   };
   let listen, ayriListen, ayriError, dbFail = fail; const docs = new Map(), calls = [];
   const db = {
@@ -1562,22 +1569,26 @@ test('Fatura gelince tek bekleyen kasa, kilosu tutmuyorsa kendiliğinden bağlan
   assert.equal(S.shipments[0].no, 'C2');
 });
 
-test('Yenilikler kutusu eski kullanıcıya bir kez çıkar, yeni kullanıcıya hiç çıkmaz, kayda girmez', async () => {
-  const b = await boot(), S = b.api.state;
-  S.settings = {urun:'kabak'};
-  b.v.vHasat(); b.store.delete(key + '.yeniGoruldu');
-  const durum = JSON.stringify(S), kayit = b.store.get(key);
-  assert.match(b.v.vHasat(), /Uygulama güncellendi · Yenilikler/);
-  assert.equal(b.store.get(key), kayit);
-  assert.equal(JSON.stringify(S), durum);
-  b.store.set(key + '.yeniGoruldu', '25.4');
-  assert.doesNotMatch(b.v.vHasat(), /Uygulama güncellendi/);
-  const y = await boot({raw: JSON.stringify({...state('x'), harvests: []})});
-  assert.doesNotMatch(y.v.vHasat(), /Uygulama güncellendi/);
-  assert.equal(y.store.get(key + '.yeniGoruldu'), '25.4');
+for (const cloud of [false, true]) test('Yenilikler yalnızca menüden açılır ve kayıt yazmaz, bulut ' + cloud, async () => {
+  const b = await boot({cloud});
+  const before = [...b.store], writes = b.writes.length;
+  assert.doesNotMatch(b.v.vHasat(), /Yenilikler/);
+  b.nodes['#more'].onclick();
+  assert.match(b.nodes.dialog.innerHTML, /id="m-yeni"/);
+  b.nodes['#m-yeni'].onclick();
+  const d = b.nodes.dialog;
+  assert.match(d.innerHTML, /Yenilikler/);
+  assert.match(d.innerHTML, /data-close>Tamam/);
+  d.click({target:{closest: q => q === '[data-close]'}});
+  assert.ok(d.removed);
+  assert.doesNotMatch(b.v.vHasat(), /Yenilikler/);
+  assert.deepEqual([...b.store], before);
+  assert.equal(b.writes.length, writes);
+  const next = await boot({cloud, store:b.store});
+  assert.doesNotMatch(next.v.vHasat(), /Yenilikler/);
 });
 
-test('Yenilikler "görüldü" bilgisi ayarlarda tutulur: tarayıcı hafızası sıfırlansa da kutu tekrar çıkmaz, iki telefonda soru çıkmaz', async () => {
+test('Eski yenilik ayarları iki telefon arasında çakışmadan korunur', async () => {
   const b = await boot(), S = b.api.state;
   S.settings = {urun:'kabak', yeniGoruldu:'25.4'};
   assert.doesNotMatch(b.v.vHasat(), /Uygulama güncellendi/);
