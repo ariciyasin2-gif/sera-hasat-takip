@@ -735,20 +735,6 @@ function linkInvoice(inv) {
 /* ---------- Giden kasa: fatura gelene kadar geçici kayıt ---------- */
 const SH = () => S.shipments || (S.shipments = []);
 const shipsOf = inv => (inv.ship || []).map(id => SH().find(s => s.id === id)).filter(Boolean);
-function baglaAday(i, k) {
-  const l = i.lines[k], kg = Number(l.qty), pr = Number(l.price), c = claimedIds(), d0 = new Date(i.date + 'T00:00:00');
-  return S.harvests.filter(h => !c.has(h.id) && !h.invoiceNo && !h.lines && !closedS(h.season) && Math.abs(Number(h.kg) - kg) < .01 && (!Number(h.price) || !pr || Math.abs(Number(h.price) - pr) < .01)
-    && !(AYRI() && h.kime && norm(h.kime) === norm(AYRI())) && (dd => dd >= 0 && dd <= 10)((d0 - new Date(h.date + 'T00:00:00')) / 864e5)).sort((a, b) => b.date.localeCompare(a.date));
-}
-function baglaHasat(i, k, h) {
-  i.links.push({line: k, harvestIds: [h.id]}); i.left = i.left.filter(x => x !== k);
-  const ids = [...new Set(i.links.map(L => L.line))], whole = i.lines.every(isUrun) && ids.length === i.lines.length && !i.added;
-  const g = sum(ids, x => Number(i.lines[x].amount)), all = whole ? Number(i.payable) : payShare(g, i), net = r2(g > 0 ? all * Number(i.lines[k].amount) / g : 0);
-  if (!(h.netFrom === 'manual' || h.netManual === true)) { if (Math.abs(Number(h.net) - net) > .005) h.netOld = h.net; h.net = net; h.netFrom = 'fatura'; }
-  if (Number(i.lines[k].price) && Number(h.price) !== Number(i.lines[k].price)) { h.priceOld = h.price; h.price = Number(i.lines[k].price); h.priceFrom = 'fatura'; }
-  h.updated = stamp();
-  if (!(i.ship || []).length) i.ship = attachShips(i, 'ana', [h.date]);
-}
 function attachShips(inv, to, hd) {
   const near = d => !hd || !hd.length || hd.some(x => Math.abs(days(d, x)) <= 1);
   const w = SH().filter(s => s.to === to && (to !== 'ayri' || (shipmentIsCurrent(s) && (s.toVkn || s.linkVkn || s.toName || s.linkName))) && !s.no && !closedS(s.season) && s.date && !(s.skip || []).includes(inv.no) && (!recVkn(s) || !recVkn(inv) || recVkn(s) === recVkn(inv)) && days(inv.date, s.date) >= 1 && days(inv.date, s.date) <= 7 && near(s.date)).sort((a, b) => a.date.localeCompare(b.date));
@@ -2094,9 +2080,8 @@ function ayarDlg() {
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
 // Yalnızca menüden açılır. Eski görüldü işaretleri olduğu gibi kalır.
 function yeniliklerDlg() {
-  dialog(`<h3>Yenilikler · 25.5</h3>
+  dialog(`<h3>Yenilikler · 25.4</h3>
   <ul style="margin:6px 0 0;padding-left:18px">
-  <li>Fatura, elle girdiğin hasata kendiliğinden bağlanamazsa altında "Bu hasada bağla" düğmesi çıkar. Basınca yeni satır eklenmeden o hasada bağlanır.</li>
   <li>Kasayı fatura geldikten sonra girsen de uygun fatura varsa kendiliğinden bağlanır. Hasadın tarihi kasayı götürdüğün gün olur.</li>
   <li>Faturası gelmemiş kasaların tahmini parası "Giden kasa"nın altında görünür. Sadece tahmindir, hiçbir hesaba girmez.</li>
   <li>Açıklamalar başlıkların yanındaki ⓘ düğmesinde; okumak için ona bas.</li>
@@ -2194,8 +2179,6 @@ document.addEventListener('click', e => {
   if (b.dataset.shiplink) { shipLinkDlg(b.dataset.shiplink); return; }
   if (b.dataset.shipdel) { deleteShip(b.dataset.shipdel); return; }
   if (b.dataset.gmail) { gmailCheck(true); return; }
-  if (b.dataset.bagla) { const p = b.dataset.bagla.split('|'), hid = p.pop(), k = Number(p.pop()), ik = p.join('|'), i = S.invoices.find(i => invKey(i) === ik), h = S.harvests.find(x => x.id === hid);
-    if (i && h && (i.left || []).includes(k) && baglaAday(i, k).some(x => x.id === hid) && confirm(i.no + ' faturası ' + fd(h.date) + ' tarihli ' + num(Number(h.kg), 0) + ' kg hasada bağlansın mı? Yeni satır eklenmez.')) { baglaHasat(i, k, h); const saved = save('Fatura hasada bağlandı'); render(); if (saved) toast('Hasada bağlandı'); } return; }
   if (b.dataset.addinv) { const i = S.invoices.find(i => invKey(i) === b.dataset.addinv); if (i && i.left.filter(k => isUrun(i.lines[k])).length) {
     i.left = i.left.filter(k => isUrun(i.lines[k]));
     const sameAll = !i.links.length && i.lines.every(isUrun), net = sameAll ? Number(i.payable) : payShare(i.left.reduce((t, k) => t + Number(i.lines[k].amount), 0), i);
@@ -2308,11 +2291,11 @@ function invCard() {
   const kl = i => (i.left || []).filter(k => isUrun(i.lines[k])), pend = inv.filter(i => kl(i).length), last = [...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no))[0];
   return `<section class="card"><div class="hd"><h3>${esc(HALCI())} faturaları${ib('fatura')}</h3><span>${inv.length} fatura</span></div>
   <p class="sub" style="color:var(--mut);margin:6px 0 0">Son fatura ${esc(last.no)} · ${fd(last.date)} · ${TL(Number(last.payable))}</p>
-  <p class="sub" style="color:var(--mut);margin:6px 0 0"${ix('fatura')}>Yeni faturalar e-postadan gelince hasat tablosuna kendiliğinden eklenir. Kilosu birebir tutan hasata bağlanır; emin olunamazsa sorulur: aynı kiloyu elle girdiysen "Bu hasada bağla", girmediysen "Tabloya ekle".${AYRI() ? ' ' + esc(AYRI()) + ' faturaları bu listeye ve hesaplara girmez.' : ''}</p>
+  <p class="sub" style="color:var(--mut);margin:6px 0 0"${ix('fatura')}>Yeni faturalar e-postadan gelince hasat tablosuna kendiliğinden eklenir. Kilosu birebir tutan hasata bağlanır; emin olunamazsa "Tabloya ekle" ile sorulur.${AYRI() ? ' ' + esc(AYRI()) + ' faturaları bu listeye ve hesaplara girmez.' : ''}</p>
   ${gmRow}
   ${(b => `<p class="sub" style="margin:8px 0 0;font-weight:700;color:${b.length ? 'var(--red)' : 'var(--gt)'}">${b.length ? '⚠ ' + b.length + ' faturada kesinti farkı var (yukarıda)' : chkList(inv, 'ana').length ? '✓ Kesinti kontrolü yapıldı · ' + chkList(inv, 'ana').length + ' fark görüldü' : '✓ Kesinti kontrolü: ' + inv.length + ' faturanın hepsi doğru'}</p>`)(unseen(inv, 'ana'))}
   <ul class="list" style="margin-top:8px">${[...inv].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no)).slice(0, 5).map(i => { const r = invRows(i); return `<li><button class="it" data-chk="ana:${esc(invKey(i))}" style="flex:1"><div class="lm"><b>${fd(i.date)} · ${esc(r.any ? num(r.kg, 0) + ' kg' : (URUN() || 'ürün').toLocaleLowerCase('tr-TR') + ' yok')}</b><span>${esc(i.no)} · ${TL(Number(i.payable))}${checkInv(i, 'ana').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div></button><span style="font-weight:600;color:${!r.any ? 'var(--mut)' : r.ok ? 'var(--gt)' : 'var(--red)'}">${!r.any ? '—' : r.ok ? '✓ Tabloda' : '✗ Tabloda yok'}</span></li>`; }).join('')}</ul>
-  ${pend.length ? `<ul class="list" style="margin-top:8px">${pend.map(i => `<li><div class="lm"><b>${kl(i).map(k => esc(num(Number(i.lines[k].qty), 0) + ' kg ' + i.lines[k].item)).join(', ')}</b><span>${esc(i.no)} · ${fd(i.date)} · tabloda yok</span></div><button class="sec" style="min-height:44px;font-size:14px" data-addinv="${esc(invKey(i))}">Tabloya ekle</button></li>${kl(i).map(k => baglaAday(i, k).slice(0, 3).map(h => `<li style="border-top:0;padding-top:0"><div class="lm"><span>Elle girdiğin hasat: ${fd(h.date)} · ${num(Number(h.kg), 0)} kg${h.kasa ? ' · ' + num(Number(h.kasa), 0) + ' kasa' : ''}${h.kime ? ' · ' + esc(h.kime) : ''}</span></div><button class="pri" style="min-height:44px;font-size:14px" data-bagla="${esc(invKey(i) + '|' + k + '|' + h.id)}">Bu hasada bağla</button></li>`).join('')).join('')}`).join('')}</ul>` : ''}</section>`;
+  ${pend.length ? `<ul class="list" style="margin-top:8px">${pend.map(i => `<li><div class="lm"><b>${kl(i).map(k => esc(num(Number(i.lines[k].qty), 0) + ' kg ' + i.lines[k].item)).join(', ')}</b><span>${esc(i.no)} · ${fd(i.date)} · tabloda yok</span></div><button class="sec" style="min-height:44px;font-size:14px" data-addinv="${esc(invKey(i))}">Tabloya ekle</button></li>`).join('')}</ul>` : ''}</section>`;
 }
 function hDetail(id) {
   const x = S.harvests.find(x => x.id === id); if (!x) return;
