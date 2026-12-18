@@ -20,7 +20,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
     window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, cache, canonical, buildXlsx, anaCard, vMasraf, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
       submitS, submitT, exportBackup, parse, vHasat,
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
-    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare };
+    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare, baglaAday, baglaHasat };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
@@ -1596,4 +1596,24 @@ test('Eski yenilik ayarları iki telefon arasında çakışmadan korunur', async
   const r = b.api.merge3(base, mine, theirs);
   assert.equal(r.data.settings.yeniGoruldu, '25.10');
   assert.equal(r.clash.length, 0);
+});
+
+test('Kime yazıldığı için bekleyen fatura, elle girilen hasada çift satır olmadan bağlanır; Tarsus ve bağlı hasat aday olmaz', async () => {
+  const b = await boot(), S = b.api.state;
+  S.settings = {urun:'kabak', halciVkn:'1', halci:'ADL', ayri:'Tarsus'}; S.shipments = [];
+  S.harvests = [{id:'m',season:'s1',date:'2026-12-14',kg:515,price:120,net:53889.6,kasa:37,kime:'705 Ersav'},
+                {id:'t',season:'s1',date:'2026-12-15',kg:515,price:120,net:1,kime:'Tarsus'},
+                {id:'eski',season:'s1',date:'2026-11-01',kg:515,price:120,net:1}];
+  b.api.importInvoice(inv('B9','2026-12-17',[{qty:515,price:120}],53889.6));
+  const i = S.invoices[0];
+  assert.deepEqual([...i.left], [0]);
+  assert.equal(b.api.baglaAday(i, 0).map(h => h.id).join(), 'm');
+  b.api.baglaHasat(i, 0, S.harvests[0]);
+  assert.equal(i.left.length, 0);
+  assert.equal(JSON.stringify(i.links), JSON.stringify([{line:0, harvestIds:['m']}]));
+  assert.equal(S.harvests.length, 3);
+  assert.equal(S.harvests[0].net, 53889.6);
+  assert.equal(S.harvests[0].kasa, 37);
+  assert.equal(S.harvests[0].date, '2026-12-14');
+  assert.equal(b.api.baglaAday(i, 0).length, 0);
 });
