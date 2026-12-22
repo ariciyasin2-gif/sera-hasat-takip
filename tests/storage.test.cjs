@@ -21,7 +21,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
       submitS, submitT, exportBackup, parse, vHasat,
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
     { const al = f => { try { return f(); } catch (e) { return undefined; } };
-      window.v26 = {lbkSave: al(() => lbkSave), lbkList: al(() => lbkList), harvestFromLines: al(() => harvestFromLines), invSeason: al(() => invSeason), csvCell: al(() => csvCell), haftalar: al(() => haftalar), gidisCard: al(() => gidisCard), aylikListe: al(() => aylikListe), vKurulum: al(() => vKurulum), submitP: al(() => submitP), submitE: al(() => submitE), ornekSil: al(() => ornekSil), dueBanner: al(() => dueBanner), TL: al(() => TL)}; }
+      window.v26 = {lbkSave: al(() => lbkSave), lbkList: al(() => lbkList), harvestFromLines: al(() => harvestFromLines), invSeason: al(() => invSeason), csvCell: al(() => csvCell), haftalar: al(() => haftalar), gidisCard: al(() => gidisCard), aylikListe: al(() => aylikListe), vKurulum: al(() => vKurulum), submitP: al(() => submitP), submitE: al(() => submitE), submitS: al(() => submitS), ornekSil: al(() => ornekSil), matchAyriShips: al(() => matchAyriShips), canonical: al(() => canonical), resolveTab: al(() => resolveTab), hasadaBagla: al(() => hasadaBagla), yeniEkle: al(() => yeniEkle), ui: al(() => ui), taslakYeri: al(() => taslakYeri), lbkYaz: al(() => lbkYaz), dueBanner: al(() => dueBanner), TL: al(() => TL)}; }
     window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare, acikSatir, hasatAday, hasadaBagla, tabloyaEkle, faturaliAyni, checkInv, kontrol, bkBanner, exportBackup };
   `);
 
@@ -1771,12 +1771,13 @@ test('S26: liste olmayan bozuk yedek kaydı yeni yedeği engellemez', async () =
   const b = await boot(); b.store.set(backups, '{"a":1}'); assert.equal(await b.api.restoreState(state('f'), 'Test', 'Yüklendi'), true);
 });
 test('S26: iki sekme tam aynı anda yazarsa ezilen kayıt geri eklenir', async () => {
-  const store = new Map([[key, JSON.stringify(state('local'))]]), a = await boot({store}), b = await boot({store}), ilk = JSON.parse(store.get(key));
+  /* A, B'nin yazdığını henüz görmüyor: kendi deposunun eski haliyle yazar, sonra yazdıkları ortak depoya düşer */
+  const store = new Map([[key, JSON.stringify(state('local'))]]), eski = new Map(store), a = await boot({store: eski}), b = await boot({store});
   const M = (id, amount) => ({id, season: 's1', date: '2026-01-02', cat: 'Diğer', amount});
   b.api.state.expenses.push(M('B', 15000)); b.api.save('B');
-  store.set(key, JSON.stringify({...ilk, expenses: [M('A', 10000)]})); // A, B'yi görmeden yazdı
+  a.api.state.expenses.push(M('A', 10000)); a.api.save('A'); const tasi = (x, y) => { for (const [k, v] of x) if (k === key || k.startsWith(key + '.yazim')) y.set(k, v); }; tasi(eski, store);
   b.storageEvent(); assert.deepEqual(JSON.parse(store.get(key)).expenses.map(x => x.id).sort(), ['A', 'B']);
-  a.storageEvent(); a.api.save('A'); assert.equal(JSON.parse(store.get(key)).expenses.length, 2);
+  tasi(store, eski); a.storageEvent(); a.api.save('A'); assert.equal(JSON.parse(eski.get(key)).expenses.length, 2);
 });
 test('S26: bir sekmede kaldırılan sezona diğerinde girilen masraf sahipsiz kalmaz', async () => {
   const b = await boot(), ilk = state('x'); ilk.seasons.push({id: 's2', name: 'İkinci', closed: null});
@@ -1839,4 +1840,63 @@ test('S26: haftalık grafik ve ay toplamları kayıtlarla tutar, hiçbir kaydı 
 });
 test('S26: kayıtlar boşken telefondaki yedek ilk ekranda gösterilir', async () => {
   const b = await boot({raw: JSON.stringify({...state('x'), harvests: []})}); assert.doesNotMatch(b.v26.vKurulum(), /yedeğin var/); b.store.set(backups, JSON.stringify([kopya('g1', gunOnce(1), 7)])); assert.match(b.v26.vKurulum(), /yedeğin var/);
+});
+test('S26: diğer sekmenin görüp sildiği kayıt geri dirilmez, sekmeler birbirini tetiklemez', async () => {
+  const store = new Map([[key, JSON.stringify(state('local'))]]), a = await boot({store}), b = await boot({store});
+  a.api.state.payments.push({id: 'P', season: 's1', date: '2026-01-02', amount: 5000, type: 'cash'}); a.api.save('A'); b.storageEvent(); assert.equal(b.api.state.payments.length, 1);
+  b.api.state.payments = []; b.api.save('B');
+  for (let i = 0; i < 6; i++) { const once = store.get(key); a.storageEvent(); b.storageEvent(); assert.equal(store.get(key), once); }
+  assert.equal(JSON.parse(store.get(key)).payments.length, 0); assert.equal(a.api.state.payments.length, 0);
+});
+test('S26: ilk denemesi sonradan kaydolmuş tahsilat, yeni girilen tahsilatla silinmez', async () => {
+  const b = await boot(), S = b.api.state, P = (id, amount) => ({id, season: 's1', date: '2026-01-02', amount, type: 'cash', created: id});
+  b.v26.ui.deneme = {}; b.v26.yeniEkle('p', S.payments, P('ilk', 5000)); b.api.save('x'); // arka planda kaydedildi, deneme temizlenmedi
+  b.v26.yeniEkle('p', S.payments, P('ikinci', 7000)); assert.equal(S.payments.map(x => x.amount).join(), '5000,7000');
+  b.v26.yeniEkle('p', S.payments, P('uc', 7500)); assert.equal(S.payments.map(x => x.amount).join(), '5000,7500'); // kaydedilmemiş denemenin düzeltilmesi
+});
+test('S26: boş kayıtların güvenlik kopyası tek gerçek yedeği silmez', async () => {
+  const bos = JSON.stringify({...state('x'), harvests: []}), eski = JSON.stringify([kopya('g1', gunOnce(1), 40)]);
+  for (const pay of [3000, 300, 50000]) {
+    const store = kotali(key.length + bos.length + backups.length + eski.length + pay, [[key, bos], [backups, eski]]), b = await boot({store});
+    await b.api.restoreState(state('ornek'), 'Test', 'Yüklendi'); assert.ok(JSON.parse(store.get(backups)).some(x => x.id === 'g1'), String(pay));
+    for (let i = 0; i < 3; i++) { b.api.state.harvests.push({id: 'n' + i, season: 's1', date: '2026-01-02', kg: 1, note: 'z'.repeat(400)}); b.api.save('x'); }
+    assert.ok(JSON.parse(store.get(backups)).some(x => x.id === 'g1'), 'kayıttan sonra ' + pay);
+  }
+});
+test('S26: sekme seçimi uygulanamazsa eski yedekler geri gelir', async () => {
+  const ilk = state('x'); ilk.expenses = [{id: 'm', season: 's1', date: '2026-01-01', cat: 'x', amount: 100}]; const ana = JSON.stringify(ilk), eski = JSON.stringify([kopya('g1', gunOnce(1), 120)]);
+  const A = structuredClone(ilk), B = structuredClone(ilk); A.expenses[0].amount = 120; A.expenses[0].desc = 'q'.repeat(3500); B.expenses[0].amount = 150;
+  let uygulanmadi = 0;
+  for (let sinir = 9000; sinir < 24000; sinir += 500) {
+    const store = kotali(1e9, [[key, ana], [backups, eski]]), b = await boot({store}); Object.assign(b.api.state, structuredClone(A)); const yerel = b.v26.canonical(b.api.state), set = store.set;
+    store.set(key, JSON.stringify(B)); store.set = (k, v) => { let t = k.length + v.length; for (const [x, y] of store) if (x !== k) t += x.length + y.length; if (t > sinir) throw Error('QuotaExceededError'); return set(k, v); };
+    const ok = b.v26.resolveTab(ana, yerel, JSON.stringify(B), {'expenses:m': 'mine'});
+    if (!ok) { uygulanmadi++; assert.equal(store.get(backups), eski, String(sinir)); assert.equal(store.get(key), JSON.stringify(B)); }
+  }
+  assert.ok(uygulanmadi > 2);
+});
+test('S26: iki satırı aynı hasada bağlı fatura eksiksiz geri gelir', async () => {
+  const b = await boot(), S = b.api.state, f = inv('E2', '2026-01-05', [{qty: 40, price: 10}, {qty: 60, price: 10}], 900, {season: 's1', added: null, links: [{line: 0, harvestIds: ['H1']}, {line: 1, harvestIds: ['H1']}]}); S.harvests = []; S.invoices = [f];
+  b.api.restoreMissing(); assert.deepEqual(S.harvests.map(h => [h.id, h.kg, Math.round(h.net * 100)]), [['H1', 100, 90000]]);
+  const c = await boot(), C = c.api.state, g = inv('E3', '2026-01-05', [{qty: 40, price: 10}, {qty: 60, price: 10}], 900, {season: 's1', added: 'H1', addedLines: [0], links: [{line: 1, harvestIds: ['H1']}]}); C.harvests = []; C.invoices = [g];
+  c.api.restoreMissing(); assert.deepEqual(C.harvests.map(h => [h.id, h.kg, Math.round(h.net * 100)]), [['H1', 100, 90000]]);
+});
+test('S26: yarım kalan form başka alıcıya ya da sezona taşınmaz', async () => {
+  const b = await boot(), S = b.api.state; S.settings = {ayri: 'A Koop', ayriVkn: '1'}; const y = b.v26.taslakYeri('ayri'); assert.equal(b.v26.taslakYeri('ayri'), y);
+  S.settings.ayri = 'B Koop'; assert.notEqual(b.v26.taslakYeri('ayri'), y); S.settings.ayri = 'A Koop'; S.active = 's9'; assert.notEqual(b.v26.taslakYeri('ayri'), y);
+});
+test('S26: ikinci alıcının kasası iki faturaya da uyuyorsa kendiliğinden bağlanmaz, tek faturaya bağlanır', async () => {
+  for (const [n, bagli] of [[2, null], [1, 'K1']]) {
+    const b = await boot(), S = b.api.state; S.settings = {ayri: 'Koop', ayriVkn: '1'}; S.ayriKayit = [inv('K1', '2026-12-02', [{qty: 100, price: 5}], 500), inv('K2', '2026-12-03', [{qty: 100, price: 5}], 500)].slice(0, n);
+    S.shipments = [{id: 'k', season: 's1', date: '2026-12-01', kasa: 10, to: 'ayri', toName: 'Koop', toVkn: '1', skip: [], no: null}]; b.v.setAyri(); b.v26.matchAyriShips(); assert.equal(S.shipments[0].no, bagli);
+  }
+});
+test('S26: sekme çakışmasında yarım kalan kasa kaydı fatura ve hasadı değiştirmez', async () => {
+  const b = await boot(), S = b.api.state; S.settings = {halci: 'ADL', halciVkn: '1'}; S.shipments = []; S.expenses = [{id: 'm', season: 's1', date: '2026-01-01', amount: 1, cat: 'x'}];
+  S.harvests = [{id: 'h1', season: 's1', date: '2026-12-20', kg: 500, kasa: null, invoiceNo: 'F1'}]; S.invoices = [inv('F1', '2026-12-20', [{qty: 500, price: 30}], 13080, {season: 's1', added: 'h1', addedLines: [0], links: [], ship: []})]; assert.equal(b.api.save('x'), true);
+  const o = JSON.parse(b.store.get(key)); o.expenses[0].amount = 2; b.store.set(key, JSON.stringify(o)); S.expenses[0].amount = 3;
+  Object.assign(b.nodes, {'#s-date': {value: '2026-12-19'}, '#s-kasa': {value: '50'}, '#s-to': {value: 'ana'}, '#s-note': {value: ''}});
+  b.v26.submitS(); b.nodes['#s-kasa'].value = '40'; b.v26.submitS(); const Z = b.api.state;
+  assert.equal(Z.shipments.map(s => s.kasa).join(), '40'); assert.equal(Z.invoices[0].ship.length, 0); assert.equal(Z.harvests[0].kasa, null); assert.equal(Z.harvests[0].date, '2026-12-20');
+  Z.expenses[0].amount = 2; b.v26.submitS(); const Y = b.api.state; assert.equal(Y.shipments.length, 1); assert.equal(Y.harvests[0].kasa, 40); assert.equal(Y.invoices[0].ship.join(), Y.shipments[0].id);
 });
