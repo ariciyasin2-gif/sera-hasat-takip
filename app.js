@@ -40,6 +40,8 @@ function tutarMetni(s) {
   if (/^\d*[.,]?\d*$/.test(s)) return s.replace('.', ',');
   return null;
 }
+/* Kayıtta yalnız kutunun kendi biçimi kabul edilir: noktalar binlik, virgül kuruş. Başka her yazı hata verir */
+const tutarOku = s => { s = String(s ?? '').trim(); return /^[\d.]*(,\d*)?$/.test(s) && (!s.includes('.') || s === binlik(noktasiz(s))) ? parse(s) : NaN; };
 /* o: önceki yazı, a-b: o yazıdaki seçim, v: yeni yazı, yer: imleç, nokta: kuruş virgülü elle nokta basılarak mı kondu */
 function tutarYaz({o, a, b, v, yer, tip, nokta}) {
   const oldugu = {v, yer, nokta: false};
@@ -56,10 +58,12 @@ function tutarYaz({o, a, b, v, yer, tip, nokta}) {
   const dolu = (sol + sag).includes(',');
   if (ek === '.' || ek === ',') {
     if (dolu) return {v: o, n: noktasiz(o.slice(0, b)).length, nokta: false}; /* ikinci virgül yazılmaz, seçili rakam da silinmez */
-    if (ek === '.' && sag.length > 2) return {v: binlik(sol + sag), n: sol.length, nokta: false};
+    if (ek === '.' && sag.length > 2) return {v: o, n: noktasiz(o.slice(0, b)).length, nokta: false};
     return {v: binlik((sol || '0') + ',' + sag), n: (sol || '0').length + 1, nokta: ek === '.'};
   }
-  const orta = tutarMetni(ek); if (orta === null || (dolu && orta.includes(','))) return oldugu;
+  const orta = tutarMetni(ek);
+  if (orta === null && ek.length === 1 && !bozuk) return {v: o, n: noktasiz(o.slice(0, b)).length, nokta}; /* harf yazılmaz */
+  if (orta === null || (dolu && orta.includes(','))) return oldugu;
   let d = sol + orta + sag, n = sol.length + orta.length, isaret = nokta && dolu;
   if (isaret && /^[1-9]\d*,\d{3}$/.test(d)) { if (n > d.indexOf(',')) n--; d = d.replace(',', ''); isaret = false; }
   return {v: binlik(d), n, nokta: isaret};
@@ -1921,7 +1925,7 @@ function vMasraf() {
   ${shown.length ? `<ul class="list">${shown.map(x => `<li><button class="it" data-edit="e:${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${esc(x.desc || x.cat)}</b><span>${esc(x.cat)}${x.qty ? ' · ' + esc(x.qty) + ' ' + esc(x.unit) : ''}</span></div><div class="lv">${TL(x.amount, 0)}</div></button></li>`).join('')}</ul>` : '<p class="empty">Bu kategoride kayıt yok.</p>'}</section>`;
 }
 function submitE() {
-  const amount = parse($('#e-amount').value), desc = $('#e-desc').value.trim();
+  const amount = tutarOku($('#e-amount').value), desc = $('#e-desc').value.trim();
   if (kurusFazla('e-amount')) return fail(KURUS_MSG, 'e-amount');
   if (!(amount > 0)) return fail('Tutarı girin.', 'e-amount');
   const v = {date: $('#e-date').value || null, cat: $('#e-cat').value, desc, qty: $('#e-qty').value.trim(), unit: $('#e-unit').value.trim(), amount, updated: stamp()};
@@ -1965,7 +1969,7 @@ function vTahsilat() {
   ${list.length ? aylikListe('p', list, x => `<li><button class="it" data-edit="p:${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${esc(x.party || HALCI())}</b><span>${ptag(x)}${x.type === 'cheque' && x.due ? ' vade ' + fd(x.due) : ''}${x.note ? ' · ' + esc(x.note) : ''}</span></div><div class="lv">${TL(x.amount, 0)}</div></button>${x.type === 'cheque' && x.status === 'pending' ? `<button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil</button>` : ''}</li>`, l => TL(sum(l.filter(x => x.status !== 'bounced'), x => x.amount), 0)) : '<p class="empty">Henüz tahsilat yok.</p>'}</section>`;
 }
 function submitP() {
-  const amount = parse($('#p-amount').value), type = $('[data-ptype].on').dataset.ptype;
+  const amount = tutarOku($('#p-amount').value), type = $('[data-ptype].on').dataset.ptype;
   if (kurusFazla('p-amount')) return fail(KURUS_MSG, 'p-amount');
   if (!(amount > 0)) return fail('Tutarı girin.', 'p-amount');
   if (!$('#p-date').value) return fail('Tarih seçin.', 'p-date');
@@ -2312,7 +2316,7 @@ function tpayCard(tp) {
   <div class="btns"><button class="pri" type="submit" style="flex:1">Ödemeyi kaydet</button></div></form>`;
 }
 function submitT() {
-  const date = $('#t-date').value, a = parse($('#t-amt').value), type = $('#t-type').value;
+  const date = $('#t-date').value, a = tutarOku($('#t-amt').value), type = $('#t-type').value;
   if (!date) return uyar('Tarih seçin', 't-date');
   if (kurusFazla('t-amt')) return uyar(KURUS_MSG, 't-amt');
   if (!(r2(a) > 0) || !Number.isFinite(r2(a))) return uyar('En az 1 kuruş tutarında geçerli bir ödeme girin', 't-amt');
@@ -2719,18 +2723,24 @@ function confirmDlg(title, text, ok, fn) {
 }
 const ARR = {h: 'harvests', e: 'expenses', p: 'payments', t: 'tpay'};
 
-const tutarSon = new WeakMap(), tutarNokta = new WeakSet(), tutarMi = x => !!(x && x.matches && x.matches('input[data-tutar]'));
-document.addEventListener('beforeinput', e => { const x = e.target; if (tutarMi(x)) tutarSon.set(x, {o: x.value, a: x.selectionStart ?? x.value.length, b: x.selectionEnd ?? x.value.length}); }, true);
-document.addEventListener('input', e => {
-  const x = e.target; if (!tutarMi(x)) return;
-  const v = x.value, yer = x.selectionStart ?? v.length, s = tutarSon.get(x) || {o: '', a: 0, b: 0}; tutarSon.delete(x);
-  const y = tutarYaz({...s, v, yer, tip: e.inputType || '', nokta: tutarNokta.has(x)});
-  tutarNokta[y.nokta ? 'add' : 'delete'](x); if (y.v === v) return;
+/* tutarSon: değişmeden hemen önceki yazı ve seçim; tutarDeger: bilinen son yazı (beforeinput göndermeyen klavyeler için) */
+const tutarSon = new WeakMap(), tutarDeger = new WeakMap(), tutarNokta = new WeakSet(), tutarMi = x => !!(x && x.matches && x.matches('input[data-tutar]'));
+const tutarHal = x => ({o: x.value, a: x.selectionStart ?? x.value.length, b: x.selectionEnd ?? x.value.length});
+function tutarIsle(x, tip) {
+  const v = x.value, yer = x.selectionStart ?? v.length, d = tutarDeger.get(x) || '', s = tutarSon.get(x) || {o: d, a: d.length, b: d.length}; tutarSon.delete(x);
+  const y = tutarYaz({...s, v, yer, tip, nokta: tutarNokta.has(x)});
+  tutarNokta[y.nokta ? 'add' : 'delete'](x); tutarDeger.set(x, y.v); if (y.v === v) return;
   /* İmleç, solunda aynı sayıda rakam (ve virgül) kalacak yere konur */
   let n = y.n, k = 0; while (k < y.v.length && n > 0) if (y.v[k++] !== '.') n--;
-  if (e.inputType === 'deleteContentForward' && y.v[k] === '.') k++;
+  if (tip === 'deleteContentForward' && y.v[k] === '.') k++;
   x.value = y.v; if (document.activeElement === x) x.setSelectionRange(k, k);
-}, true);
+}
+document.addEventListener('focusin', e => { if (tutarMi(e.target)) tutarDeger.set(e.target, e.target.value); }, true);
+/* Klavye harfleri birleştirirken (bazı Android klavyeleri) kutuya dokunulmaz; bitince baştaki halle karşılaştırılır */
+document.addEventListener('compositionstart', e => { if (tutarMi(e.target)) tutarSon.set(e.target, tutarHal(e.target)); }, true);
+document.addEventListener('compositionend', e => { if (tutarMi(e.target)) tutarIsle(e.target, 'insertText'); }, true);
+document.addEventListener('beforeinput', e => { if (tutarMi(e.target) && !e.isComposing) tutarSon.set(e.target, tutarHal(e.target)); }, true);
+document.addEventListener('input', e => { if (tutarMi(e.target) && !e.isComposing) tutarIsle(e.target, e.inputType || ''); }, true);
 document.addEventListener('focusout', e => { if (tutarMi(e.target)) tutarNokta.delete(e.target); }, true);
 /* 10,000 gibi üç haneli kuruş ne demek istendiği belli olmadan kaydedilmez */
 const kurusFazla = id => { const x = $('#' + id); if (!x || x.value === x.defaultValue) return false; const n = parse(x.value); return /,\d{3}/.test(x.value) || (Number.isFinite(n) && Math.abs(n - r2(n)) > 1e-7 * Math.max(1, Math.abs(n) / 1e6)); };

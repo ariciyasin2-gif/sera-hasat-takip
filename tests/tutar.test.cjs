@@ -1,7 +1,7 @@
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
 const src = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8').replace(/\r/g, '');
 const al = (a, b) => { const i = src.indexOf(a), j = src.indexOf(b, i); assert.ok(i >= 0 && j > i, a); return src.slice(i, j); };
-const {parse, binlik, tutarYaz} = vm.runInNewContext(al('const parse =', 'const plain =') + al('const noktasiz =', 'const uid =') + ';({parse, binlik, tutarYaz})');
+const {parse, binlik, tutarYaz, tutarOku} = vm.runInNewContext(al('const parse =', 'const plain =') + al('const noktasiz =', 'const uid =') + ';({parse, binlik, tutarYaz, tutarOku})');
 // Kutu benzetimi: tuş, silme, seçim ve yapıştırma
 function kutu(v = '') {
   let a = v.length, b = a, nokta = false;
@@ -39,6 +39,14 @@ test('Bozuk metni düzeltmek tutarı büyütmez; ikinci virgül yazılmaz', () =
   assert.equal(kutu().yaz('10.00,5').v, '10,005'); assert.equal(kutu('12,34').sec(1, 2).ekle(',').v, '12,34');
   assert.ok(Number.isNaN(kutu().ekle('10 TL 20 TL', 'insertFromPaste').n)); assert.equal(kutu().ekle('12 500 TL', 'insertFromPaste').v, '12.500');
   assert.equal(kutu().yaz('10.').ekle('000', 'insertFromPaste').v, '10.000');
+});
+test('Kayıtta yalnız kutunun kendi biçimi okunur', () => {
+  for (const s of ['1 000.000', '1 000.500', '+1000.000', '+10.50', '10. 50', '10.0000', '12.5', '1,250.75', '10.000a', '']) assert.ok(Number.isNaN(tutarOku(s)), s);
+  for (const [s, n] of [['10.000', 10000], ['10000', 10000], ['1.250,75', 1250.75], ['0,5', 0.5], ['999', 999]]) assert.equal(tutarOku(s), n);
+});
+test('Harf yazılmaz; reddedilen nokta seçili rakamları silmez; önceki olay gelmese de tutar küçülmez', () => {
+  assert.equal(kutu().yaz('10000a').v, '10.000'); assert.equal(kutu('12.345').sec(0, 2).ekle('.').v, '12.345'); assert.equal(kutu('10.500').sec(0, 1).ekle('.').v, '10.500');
+  for (const [v, g] of [['10.00', '1.000'], ['10.0000', '100.000']]) assert.equal(tutarYaz({o: '10.000', a: 6, b: 6, v, yer: v.length, tip: '', nokta: false}).v, g);
 });
 test('Rastgele düzenlemede kutudaki nokta hep binliktir; rakam kaybolmaz', () => {
   let r = 7; const rnd = n => (r = (r * 1103515245 + 12345) % 2147483648) % n;

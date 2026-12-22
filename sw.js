@@ -1,4 +1,4 @@
-const CACHE = 'sera-hasat-takip-v37';
+const CACHE = 'sera-hasat-takip-v38';
 const FILES = ['./', 'index.html', 'app.js', 'seed.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const appFiles = new Map(FILES.map(file => {
   const url = new URL(file, self.location.href);
