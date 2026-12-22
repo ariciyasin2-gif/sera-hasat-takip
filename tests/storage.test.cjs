@@ -20,7 +20,7 @@ const source = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8')
     window.v20 = {invoiceDocId, ui, submitH, calcH, resolveTab, tabMerge, cache, canonical, buildXlsx, anaCard, vMasraf, vAyri, matchAyriShips, ayarOku, remove, undoRemoved, deleteShip, collectPayment, undoCollected, restoreTrash, setAyri: ayriSet, set cloud(d){lastCloud=d}, get base(){return seenRaw},
       submitS, submitT, exportBackup, parse, vHasat,
       stubExcel(fn){buildXlsx=fn}, exportXlsx, kopruDrive, setFetch(fn){globalThis.fetch=fn}};
-    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare, acikSatir, hasatAday, hasadaBagla, tabloyaEkle, faturaliAyni, checkInv };
+    window.api = { resolveConflict, get clashes(){return clashes}, get lastCloud(){return lastCloud}, save, done, restoreState, merge3, driveBackup, bkSave, CNT, sameInv, importInvoice, known, get ayriList(){return ayri}, get state(){return S}, set state(v){S=v}, get ready(){return ready}, get conflict(){return conflict}, restoreMissing, waiting, fullBackup, verifiedBackup, linkShip, shipInvs, toOpenSeason, restoreProblem, ornekVeri, unShip, mergeSeasons, chkBanner, invKey, openSeason, kopruCheck, importInbox, ayarAlan, vSezon, kopruAnahtar, kopruKopyala, get gm(){return gm}, set inbox(v){inbox=v}, vTahsilat, otherShare, acikSatir, hasatAday, hasadaBagla, tabloyaEkle, faturaliAyni, checkInv, kontrol, bkBanner, exportBackup };
   `);
 
 async function boot({ raw = JSON.stringify(state('local')), store = new Map([[key, raw]]),
@@ -1701,4 +1701,31 @@ test('Ürün adı sonradan daraltılınca tabloya girmiş satırlar ürün dış
     assert.equal(b.api.otherShare(S.invoices[0]), 0); assert.doesNotMatch(b.v.anaCard(), /Açıklanamayan|dışı ürün payı/); }
   const g = inv('E2', '2026-12-18', [{qty:100, price:10}, {qty:100, price:10}], 1744); g.lines[0].item = 'SALATALIK'; g.lines[1].item = 'SİLOR';
   b.api.importInvoice(g); assert.equal(b.api.otherShare(S.invoices[1]), 872);
+});
+
+const gunOnce = n => { const d = new Date(); d.setDate(d.getDate() - n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+test('Kayıt kontrolü sorunları bulur, hiçbir kaydı değiştirmez', async () => {
+  const K = [10, 10, 11, 9, 10].map((k, n) => ({id:'n' + n, date:gunOnce(40 + n * 2), kg:500 + n * 60, kasa:Math.round((500 + n * 60) / k), invoiceNo:'X' + n}));
+  const [b, S] = await cift([...K, {id:'a', date:gunOnce(2), kg:300, net:9000}, {id:'c', date:gunOnce(2), kg:300, net:9000}, {id:'eski', date:gunOnce(20), kg:900, lines:[{item:'KABAK', qty:'900', price:'80', amount:'72000'}]}, {id:'ileri', date:gunOnce(-3), kg:410, net:9000},
+    {id:'kasa', date:gunOnce(1), kg:700, kasa:7}, {id:'bos', date:gunOnce(1), kg:111, price:null, net:0}, {id:'cok', date:gunOnce(1), kg:10, price:50, net:5000}, {id:'fiyat', date:gunOnce(1), kg:222, price:800, net:1}]);
+  S.payments = [1, 2].map(n => ({id:'p' + n, season:'s1', date:gunOnce(5), amount:1000, type:'cash'}));
+  S.invoices = [0, 1, 2].map(n => inv('K' + n, gunOnce(45 - n), [{qty:1, price:1}], 1)); S.invoices.forEach(i => { i.links = []; i.added = 'n0'; i.addedLines = [0]; });
+  const once = JSON.stringify(S), L = b.api.kontrol(), bul = t => (L.find(x => t.test(x.t)) || {l:[]}).l.map(x => x.h || x.y);
+  assert.equal(JSON.stringify(S), once);
+  assert.deepEqual([...bul(/iki kez yazılmış olabilir/)].length, 1); assert.equal([...bul(/faturası gelmedi/)].join(), 'eski'); assert.equal([...bul(/ileride/)].join(), 'ileri');
+  assert.equal([...bul(/Kasa sayısı/)].join(), 'kasa'); assert.equal([...bul(/Tutarı yok/)].join(), 'bos'); assert.equal([...bul(/büyük/)].join(), 'cok'); assert.equal([...bul(/Fiyat o günlere/)].join(), 'fiyat'); assert.equal(bul(/iki tahsilat/).length, 1);
+});
+test('Kayıt kontrolü temiz kayıtta susar; bilerek ayrılan ürün uyarı vermez, dar ürün adı verir', async () => {
+  const [b, S] = await cift([]);
+  const f = inv('T1', gunOnce(3), [{qty:100, price:10}, {qty:50, price:10}], 1300); f.lines[1].item = 'SALATALIK'; b.api.importInvoice(f);
+  assert.equal(b.api.kontrol().length, 0);
+  f.lines[0].item = 'SALATALIK SİLOR'; S.invoices[0].lines = f.lines; S.settings.urun = 'silor';
+  assert.ok(b.api.kontrol().some(x => /Ürün adı/.test(x.t)));
+});
+test('Yedek uyarısı: hiç yedek yoksa açıkça uyarır, yeni yedekte ya da çalışan Drive yedeğinde susar', async () => {
+  const [b, S] = await cift([1, 2, 3, 4, 5, 6].map(n => ({id:'y' + n, date:gunOnce(n), kg:100 * n, created:gunOnce(n) + 'T08:00:00Z'})));
+  assert.match(b.api.bkBanner(), /Hiç yedeğin yok/); assert.match(b.api.bkBanner(), /6 kaydın/);
+  S.settings.lastExport = gunOnce(30); assert.match(b.api.bkBanner(), /30 gün önce/); assert.match(b.api.bkBanner(), /6 kayıt sadece bu telefonda/);
+  S.settings.lastDrive = gunOnce(1); assert.equal(b.api.bkBanner(), '');
+  delete S.settings.lastDrive; S.settings.lastExport = gunOnce(2); assert.equal(b.api.bkBanner(), '');
 });

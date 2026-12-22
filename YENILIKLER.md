@@ -1,5 +1,12 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25.7
+
+- Menü (•••) → "Kayıtlarımı kontrol et": çift yazılmış olabilecek hasat, 10 günü geçip faturası gelmeyen hasat, tabloya bağlanmamış fatura, kiloya uymayan kasa, olağandışı fiyat, fazla dar ürün adı, çift tahsilat ve masraf tek listede gösterilir. Sadece bakar, hiçbir kaydı değiştirmez.
+- Yedek tek düğmeyle WhatsApp'a ya da Dosyalar'a gönderilir. Android'de dosya .txt olarak paylaşılır; "Yedekten geri yükle" ikisini de açar.
+- Yedeği hiç olmayan ya da üç haftadır yenilemeyen kişi daha açık uyarılır; Drive yedeği durduysa yazar.
+- Köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 25.6
 
 - Aynı mal iki kez yazılmaz: Fatura elle girilmiş bir hasada benziyorsa (kilosu %10'a kadar farklı, faturası geç gelmiş, "Kime gitti" başka ya da sezonu kapanmış) kendiliğinden eklenmez; sayfanın başında "Bu, elle girdiğin hasat mı?" diye sorulur.

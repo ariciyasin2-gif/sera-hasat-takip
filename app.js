@@ -1887,12 +1887,20 @@ function chkCard(list, kind) {
 }
 /* "ayriEksik" yalnızca o anki yedeğin işaretidir; kayıtlara girmez. Eski bir yedekten kayda geçmişse burada atılır, Drive yedeğini durdurmaz. */
 const fullBackup = () => { const {ayriEksik, ...rest} = S; return JSON.stringify({...rest, ayriFaturalar: ayriDb, ...(ayriErr && !tReady ? {ayriEksik: true} : {})}, null, 1); };
+/* Android'de Chrome .json dosyasını paylaşamaz; aynı içerik .txt olarak paylaşılır. İkisi de "Yedekten geri yükle" ile açılır. */
+async function yedekVer(ad, js) {
+  if (!await dlGet()) try {
+    const f = new File([js], ad + '.json', {type: 'application/json'}), t = new File([js], ad + '.txt', {type: 'text/plain'});
+    if (navigator.canShare && !navigator.canShare({files: [f]}) && navigator.canShare({files: [t]})) { await navigator.share({files: [t], title: ad}); return true; }
+  } catch (e) { if (e && e.name === 'AbortError') { toast('Yedek gönderilmedi'); return false; } }
+  return deliver(ad + '.json', js, 'application/json');
+}
 /* Yedek tarihi ancak dosya gerçekten kaydedilince/paylaşılınca güncellenir; iptal edilirse değişmez */
 async function exportBackup() {
   if (db && (!tReady || ayriErr)) { toast('Diğer alıcının faturaları henüz doğrulanmadı. Eksik JSON yedeği alınmadı.'); return; }
   if (db && !ready && !conflict && !pendingCloud) { toast('Bulut kayıtları henüz doğrulanmadı. Yükleme tamamlanınca yeniden deneyin.'); return; }
   const x = new Date();
-  if (!await deliver(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}.json`, fullBackup(), 'application/json')) return;
+  if (!await yedekVer(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`, fullBackup())) return;
   ST().lastExport = today(); if (save('Telefona yedek alındı')) render();
 }
 /* ---------- Google Drive: her gün bir kopya "Sera Hasat Takip Yedekleri" klasörüne ---------- */
@@ -1988,11 +1996,18 @@ async function kopruDrive(manual) {
   gdBusy = false;
 }
 function bkBanner() {
-  const l = ST().lastExport, n = l ? -dayDiff(l) : null; let snz = 0; try { snz = Number(localStorage.getItem('seraTakip.bkSnooze')) || 0; } catch (e) {}
-  const gd = ST().lastDrive ? -dayDiff(ST().lastDrive) : null;
-  if (DEMO || !CNT(S) || ST().ornek || (n !== null && n < 7) || (gd !== null && gd < 7) || Date.now() < snz) return '';
-  return `<div class="alert" style="display:flex;gap:10px;align-items:center;background:var(--g2);color:inherit"><div style="flex:1"><b style="display:block">Telefona da yedek al</b>${n === null ? (db ? 'Kayıtlar bulutta ve her gün otomatik yedekleniyor. Ek güvence için haftada bir telefona da bir kopya al.' : 'Kayıtlar sadece bu telefonda duruyor. Telefon değişir ya da bozulursa kaybolmasın diye haftada bir yedek al.') : 'Son telefon yedeği ' + n + ' gün önce alındı.'}</div><div style="display:flex;flex-direction:column;gap:6px"><button class="pri" style="min-height:40px;font-size:14px" data-act="export">Yedek al</button><button class="sec" style="min-height:36px;font-size:13px" data-act="snooze">Sonra</button></div></div>`;
+  let snz = 0; try { snz = Number(localStorage.getItem('seraTakip.bkSnooze')) || 0; } catch (e) {}
+  const n = yedekYas(), top = CNT(S);
+  if (DEMO || !top || ST().ornek || (n !== null && n < 7) || Date.now() < snz) return '';
+  const btn = (a, b) => `<div style="display:flex;gap:8px;margin-top:10px"><button class="pri" style="flex:1;min-height:48px" data-act="export">${a}</button><button class="sec" style="min-height:48px" data-act="snooze">${b}</button></div>`;
+  if (db) return `<div class="alert" style="background:var(--g2);color:inherit"><b>Telefona da yedek al</b>${n === null ? 'Kayıtlar bulutta ve her gün otomatik yedekleniyor. Ek güvence için haftada bir telefona da bir kopya al.' : 'Son telefon yedeği ' + n + ' gün önce alındı.'}${btn('Yedek al', 'Sonra')}</div>`;
+  const acil = top >= 5 && (n === null || n >= 21), yeni = yedeksiz(), gd = ST().lastDrive ? -dayDiff(ST().lastDrive) : null;
+  return `<div class="alert" id="yedek"${acil ? '' : ' style="background:var(--g2);color:inherit"'}><b>${n === null ? 'Hiç yedeğin yok' : 'Son yedek ' + n + ' gün önce'}</b>${n === null ? num(top, 0) + ' kaydın sadece bu telefonda. Telefon kaybolur ya da bozulursa geri gelmez.' : yeni ? 'O günden sonra eklediğin ' + num(yeni, 0) + ' kayıt sadece bu telefonda.' : 'Haftada bir yenilemek iyi olur.'}${KOPRU() && (gd === null || gd >= 7) ? ` <b style="display:inline;font-size:inherit">Google Drive yedeği ${gd === null ? 'henüz alınmadı' : gd + ' gündür alınamıyor'}.</b>` : ''}<br>${yedekNot()}${btn('Yedeği gönder', 'Sonra')}</div>`;
 }
+const yedekYas = () => [ST().lastExport, ST().lastDrive].filter(Boolean).map(x => -dayDiff(x)).sort((a, b) => a - b)[0] ?? null;
+/* Son yedekten sonra eklenen kayıtlar (yedek gününün kendisi sayılmaz) */
+const yedeksiz = () => { const g = [ST().lastExport, ST().lastDrive].filter(Boolean).sort().pop() || ''; return ['harvests', 'expenses', 'payments'].reduce((n, k) => n + (S[k] || []).filter(x => String(x.created || '').slice(0, 10) > g).length, 0); };
+const yedekNot = () => 'WhatsApp\'ta kendine gönder ya da Dosyalar\'a kaydet.' + (KOPRU() ? ' İçinde Gmail köprünün anahtarı da var, başkasına verme.' : ' İçinde bütün kayıtların var, başkasına verme.');
 function chkBanner() {
   const bad = [...unseen(S.invoices.filter(inSeason), 'ana').map(x => ({...x, k: 'ana'})), ...unseen(activeAyri(), 'ayri').map(x => ({...x, k: 'ayri'}))]; if (!bad.length) return '';
   return bad.map(x => `<div class="alert" style="display:flex;gap:10px;align-items:center"><button style="flex:1;text-align:left;font:inherit;font-size:15px;color:inherit;background:none;border:0;padding:0;cursor:pointer" data-chk="${x.k}:${esc(invKey(x.i))}"><b style="display:block">${esc(x.k === 'ana' ? HALCI() : AYRI())} faturasında kesinti farkı · ${esc(x.i.no)}</b>${x.p.join(' · ')}</button><button class="sec" style="min-height:44px;font-size:14px;flex:none" data-chkok="${esc(invKey(x.i))}">Tamam</button></div>`).join('');
@@ -2149,6 +2164,58 @@ async function deliverBlob(name, blob) {
     setTimeout(() => URL.revokeObjectURL(a.href), 4000); return true; } catch (e) { toast('Dosya indirilemedi'); return false; }
 }
 
+/* ---------- Kayıt kontrolü: sadece bakar, hiçbir kaydı değiştirmez ---------- */
+function kontrol() {
+  const out = [], T = today(), once = d => -dayDiff(d), ekle = (t, d, l) => { if (l.length) out.push({t, d, l}); };
+  const H = S.harvests.filter(h => h.date), sz = x => { const s = S.seasons.find(y => y.id === x.season); return s && s.id !== S.active ? ' · ' + s.name : ''; };
+  const hy = h => `${fd(h.date)} · ${num(h.kg, 0)} kg${h.kasa ? ' · ' + num(h.kasa, 0) + ' kasa' : ''}${h.price ? ' · ' + TL(h.price) : ''}${sz(h)}`, hs = h => ({y: hy(h), h: h.id});
+  const bagli = claimedIds(), fat = h => bagli.has(h.id) || !!h.invoiceNo, ayri = h => !!AYRI() && norm(h.kime) === norm(AYRI());
+  const orta = l => { l = [...l].sort((a, b) => a - b); return l.length ? l[l.length >> 1] : 0; };
+  const bek = S.invoices.filter(i => acikSatir(i).length || copteki(i)).map(i => ({y: `${fd(i.date)} · ${i.no}${sz({season: invSeason(i)})}`, tab: inSeason(i) ? 'hasat' : ''}));
+  ekle('Tabloya bağlanmamış fatura', 'Hasat sayfasında cevabını bekliyor ya da hasadı silinmiş.', bek);
+  /* Çift hasat: aynı gün aynı kilo ya da elle yazılanla faturadan gelen çok benzer */
+  const cift = [], ciftte = new Set();
+  H.forEach((a, n) => H.slice(n + 1).forEach(b => {
+    if (fat(a) && fat(b)) return; const g = Math.abs(days(a.date, b.date)), f = Math.abs(a.kg - b.kg), el = fat(a) ? b : a;
+    const ayni = g === 0 && f < .01, benzer = fat(a) !== fat(b) && !ayri(el) && f <= Math.max(a.kg, b.kg) * .03 && (g <= 3 || (g <= 10 && once(el.date) > 10));
+    if ((ayni || benzer) && !ciftte.has(el.id)) { ciftte.add(el.id); cift.push({y: hy(el) + '  ↔  ' + hy(el === a ? b : a), h: el.id}); }
+  }));
+  ekle('Aynı hasat iki kez yazılmış olabilir', 'Ayrı hasatlarsa bir şey yapma. Aynıysa elle yazdığını sil.', cift);
+  if (S.invoices.length >= 3) { const ilk = S.invoices.map(i => i.date).filter(Boolean).sort()[0];
+    ekle('10 günü geçti, faturası gelmedi', 'Halciden faturayı sor. Faturasız sattıysan sorun yok.', H.filter(h => !fat(h) && !ayri(h) && !closedS(h.season) && !ciftte.has(h.id) && h.date >= ilk && once(h.date) > 10).map(hs));
+    const no = new Map(); S.invoices.forEach(i => { const k = i.no + '|' + (i.vkn || ''); no.set(k, [...(no.get(k) || []), i]); });
+    ekle('Aynı fatura iki kez kayıtlı', 'Fatura numarası aynı.', [...no.values()].filter(l => l.length > 1).map(l => ({y: `${fd(l[0].date)} · ${l[0].no}`, tab: 'hasat'})));
+  }
+  ekle('Giden kasanın faturası gecikti', '15 günden fazla oldu.', SH().filter(s => s.season === S.active && s.to === 'ana' && shipmentIsCurrent(s) && !s.no && once(s.date) > 15).map(s => ({y: `${fd(s.date)} · ${s.kasa ? num(s.kasa, 0) + ' kasa' : 'kasa yazılmamış'}`, tab: 'hasat'})));
+  ekle('Tarihi ileride', 'Tarih yanlış yazılmış olabilir.', H.filter(h => h.date > T).map(hs));
+  ekle('Tutarı yok', 'Fiyat yazılmadığı için net satışa 0 olarak giriyor.', H.filter(h => !(Number(h.net) > 0) && !(Number(h.price) > 0) && !fat(h)).map(hs));
+  ekle('Net tutar, kilo × fiyattan büyük', 'Kilo, fiyat ya da tutardan biri yanlış olabilir.', H.filter(h => h.price > 0 && h.net > h.kg * h.price + 1).map(h => ({y: hy(h) + ' · net ' + TL(h.net), h: h.id})));
+  /* Kasa ve fiyat: kendi kayıtlarının ortasından çok uzak olanlar */
+  const ks = H.filter(h => h.kasa > 0 && h.kg > 0), ko = orta(ks.map(h => h.kg / h.kasa));
+  if (ks.length >= 5) ekle('Kasa sayısı kiloya uymuyor', `Sende bir kasa genelde ${num(ko, 0)} kg geliyor.`, ks.filter(h => { const r = h.kg / h.kasa / ko; return r > 2.5 || r < .4; }).map(h => ({y: hy(h) + ' · kasası ' + num(h.kg / h.kasa, 1) + ' kg', h: h.id})));
+  ekle('Fiyat o günlere göre çok farklı', 'Virgül ya da sıfır hatası olabilir.', H.filter(h => { if (!(h.price > 0) || fat(h)) return false; const y = H.filter(x => x !== h && x.price > 0 && Math.abs(days(x.date, h.date)) <= 10).map(x => Number(x.price)), o = orta(y); return y.length >= 3 && (h.price > o * 5 || h.price < o / 5); }).map(hs));
+  /* Ürün adı fazla dar: atlanan satırın adı, tabloya giren bir satırın adının içinde geçiyor (SALATALIK ⊂ SALATALIK SİLÖR) */
+  const sat = S.invoices.flatMap(i => (i.lines || []).map(l => ({l, i}))), gir = [...new Set(sat.filter(x => isUrun(x.l)).map(x => norm(x.l.item)))];
+  const dar = [...new Set(sat.filter(x => !isUrun(x.l) && norm(x.l.item) && gir.some(g => g.includes(norm(x.l.item)))).map(x => x.l.item))];
+  ekle('Ürün adı bazı satırları dışarıda bırakıyor', `Ayarlar'da ürün "${URUN()}" yazıyor. Yeni faturalarda şu satırlar tabloya girmez. Bilerek yaptıysan sorun yok.`, dar.map(x => ({y: x, ayar: 1})));
+  const tek = (k, f) => { const m = new Map(); (S[k] || []).forEach(x => { const a = f(x); m.set(a, [...(m.get(a) || []), x]); }); return [...m.values()].filter(l => l.length > 1).map(l => l[0]); };
+  ekle('Aynı gün aynı tutarda iki tahsilat', 'Gerçekten iki ödemeyse sorun yok.', tek('payments', x => [x.date, x.amount, x.type, x.no || '', x.due || ''].join('|')).map(x => ({y: `${fd(x.date)} · ${TL(x.amount)}${sz(x)}`, tab: 'tahsilat'})));
+  ekle('Aynı masraf iki kez yazılmış olabilir', 'Gerçekten iki masrafsa sorun yok.', tek('expenses', x => [x.date, x.amount, x.cat, x.desc || ''].join('|')).map(x => ({y: `${fd(x.date)} · ${x.desc || x.cat || ''} · ${TL(x.amount)}${sz(x)}`, tab: 'masraflar'})));
+  if (!db && navigator.standalone === false) out.push({t: 'Uygulama Safari sekmesinde açık', d: 'Safari uzun süre açılmayan sitelerin kayıtlarını silebilir. Önce yedeği gönder, sonra Paylaş → Ana Ekrana Ekle. Ana ekrandaki uygulama boş açılır; yedeği orada Menü → Yedekten geri yükle ile aç.', l: []});
+  return out;
+}
+function kontrolDlg() {
+  const L = kontrol(), R = [], n = yedekYas(), yed = n === null ? 'Hiç yedeğin yok.' : n === 0 ? 'Son yedek bugün alındı.' : `Son yedek ${n} gün önce alındı.`;
+  const satir = x => { const k = R.push(x) - 1; return `<li style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span style="flex:1;font-size:15px">${esc(x.y)}</span>${x.h || x.tab || x.ayar ? `<button class="sec" style="min-height:44px;font-size:14px;flex:none" data-kon="${k}">${x.ayar ? 'Ayarlar' : 'Göster'}</button>` : ''}</li>`; };
+  dialog(`<h3>Kayıt kontrolü</h3><p class="note" style="font-size:15px">${L.length ? `<b>${L.length} konuya bakman iyi olur.</b> Hiçbir kaydın değiştirilmedi.` : `<b style="color:var(--gt)">✓ Sorun görünmüyor.</b> ${num(S.harvests.length, 0)} hasat ve ${num(S.invoices.length, 0)} faturaya bakıldı.`}</p>
+  ${L.map(x => `<div class="card" style="margin:10px 0"><b>${esc(x.t)}</b><p class="sub" style="margin:4px 0 0">${esc(x.d)}</p>${x.l.length ? `<ul class="list" style="margin-top:6px">${x.l.slice(0, 8).map(satir).join('')}</ul>${x.l.length > 8 ? `<p class="sub">ve ${x.l.length - 8} tane daha</p>` : ''}` : ''}</div>`).join('')}
+  <p class="note" style="font-size:15px">${yed}</p>
+  <div class="btns"><button class="sec" data-close>Kapat</button><button class="pri" id="kon-yedek">Yedeği gönder</button></div>`, d => {
+    d.querySelector('#kon-yedek').onclick = () => { d.remove(); exportBackup(); };
+    d.querySelectorAll('[data-kon]').forEach(b => b.onclick = () => { const x = R[Number(b.dataset.kon)]; d.remove(); if (x.ayar) ayarDlg(); else if (x.h) hDetail(x.h); else { location.hash = x.tab; window.scrollTo(0, 0); } });
+  });
+}
+
 /* ---------- Kurulum ve ayarlar ---------- */
 function ayarAlan() {
   const s = ST(), v = k => esc(s[k] == null ? '' : s[k]);
@@ -2225,8 +2292,10 @@ function ayarDlg() {
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
 // Yalnızca menüden açılır. Eski görüldü işaretleri olduğu gibi kalır.
 function yeniliklerDlg() {
-  dialog(`<h3>Yenilikler · 25.6</h3>
+  dialog(`<h3>Yenilikler · 25.7</h3>
   <ul style="margin:6px 0 0;padding-left:18px">
+  <li>Menü'de "Kayıtlarımı kontrol et": çift hasat, gelmeyen fatura, yanlış kasa ya da fiyat olabilecek kayıtları gösterir. Hiçbir şeyi değiştirmez.</li>
+  <li>Yedeği tek düğmeyle WhatsApp'ta kendine ya da Dosyalar'a gönderebilirsin. Yedeğin yoksa uygulama daha açık uyarır.</li>
   <li>Fatura elle girdiğin bir hasada benziyorsa artık iki kez yazılmaz: sayfanın başında "Bu, elle girdiğin hasat mı?" diye sorulur.</li>
   <li>Faturası önce gelmiş bir hasadı elle yazarsan uyarır.</li>
   <li>"Kime gitti" kutusu son yazdığın ismi tekrarlamaz, halcinin adıyla gelir.</li>
@@ -2524,22 +2593,23 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
   <div class="card menu">
     <button id="m-ay">Ayarlar<small>Ürün, halci, kesinti oranı, sera alanı, e-fatura · ${esc([URUN(), ST().halci ? HALCI() : '', '%' + num(ST().kesinti || 0, 1)].filter(Boolean).join(' · '))}</small></button>
     <button id="m-ab">Otomatik yedekler<small>${db ? 'Her gün buluta kendiliğinden alınır' : 'Her gün bu telefonda kendiliğinden alınır'} · geri dönmek için</small></button>
+    <button id="m-kon">Kayıtlarımı kontrol et<small>Çift kayıt, eksik fatura, yanlış kasa ya da fiyat var mı bakar</small></button>
     <button id="m-tr">Silinen kayıtlar<small>${(S.trash || []).length} kayıt · geri getirilebilir</small></button>
     <button id="m-yeni">Yenilikler<small>Son güncellemede neler değişti?</small></button>
     ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${ST().lastDrive ? 'son ' + fd(ST().lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
-    <button id="m-bk">Telefona yedek al<small>Tüm sezonlar, tek dosya (.json) · ${ST().lastExport ? 'son ' + fd(ST().lastExport) : 'henüz alınmadı'}</small></button>
+    <button id="m-bk">Yedeği gönder<small>WhatsApp'ta kendine ya da Dosyalar'a · tüm sezonlar, tek dosya · ${ST().lastExport ? 'son ' + fd(ST().lastExport) : 'henüz alınmadı'}</small></button>
     <button id="m-rs">Yedekten geri yükle<small>Bu telefondaki kayıtların yerine geçer</small></button>
     <button id="m-xl">Tümünü Excel'e aktar<small>Bütün sezonlar: hasat, çekler, masraflar ve faturalar · .xlsx</small></button>
     <button data-x="h">Hasatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     <button data-x="e">Masrafları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     <button data-x="p">Tahsilatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     ${ST().ornek ? '<button id="m-os" class="del">Örnek verileri sil<small>Baştan, kendi kayıtlarınla başla</small></button>' : ''}
-  </div><input type="file" id="m-file" accept=".json,application/json" class="hid">
+  </div><input type="file" id="m-file" accept=".json,.txt,application/json,text/plain" class="hid">
   <p class="note">Telefonda: Safari'de Paylaş → Ana Ekrana Ekle ile uygulama olarak kullanın.</p>
   <p class="note">Sera Hasat Takip ücretsiz ve açık kaynaklıdır. Hesaplar bilgi amaçlıdır, muhasebecinin yerine geçmez. Kesinti oranları zamanla değişebilir; faturanı kontrol et.</p>
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => {
   const on = (q, fn) => { const x = d.querySelector(q); if (x) x.onclick = () => { d.remove(); fn(); }; };
-  on('#m-yeni', yeniliklerDlg);
+  on('#m-yeni', yeniliklerDlg); on('#m-kon', kontrolDlg);
   on('#m-ay', ayarDlg); on('#m-ab', backupsDlg); on('#m-tr', trashDlg); on('#m-bk', exportBackup); on('#m-gd', () => driveBackup(true)); on('#m-os', ornekSil);
   d.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { d.remove(); exportCsv(b.dataset.x); });
   d.querySelector('#m-xl').onclick = () => { d.remove(); exportXlsx(); };
