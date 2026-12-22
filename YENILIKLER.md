@@ -10,7 +10,7 @@
 - Eksik ya da bozuk bir kayıt sayfayı boş bırakmaz. Ana kayıt okunamazsa yedekle uygulamanın içinden açılır; okunamayan kayıt da ayrıca saklanır.
 - İlk kurulum ekranında "Yedek dosyasından yükle" var; telefonda otomatik yedek duruyorsa gösterilir.
 - Uygulama, tarihi eksik ikinci alıcı faturası içeren kendi yedeğini geri çevirmez.
-- İki sekme aynı anda yazarsa, bir sekmede kaldırılan sezona diğerinde kayıt girilirse ya da form açıkken kayıt başka yerden değişirse hiçbir kayıt kaybolmaz ve çift yazılmaz.
+- İki sekme aynı anda yazarsa, bir sekmede kaldırılan sezona diğerinde kayıt girilirse ya da form açıkken kayıt başka yerden değişirse kayıtlar kaybolmasın ve çift yazılmasın diye sekmeler birbirinin yazdığını denetler.
 - Yedek dosyası bağlantıyla indirildiyse "yedek alındı" denmeden önce dosyanın indiği sorulur.
 - Sunucu geçici hata verirse uygulama telefondaki kopyayla açılır.
 

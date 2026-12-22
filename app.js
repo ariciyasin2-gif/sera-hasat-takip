@@ -165,7 +165,7 @@ function resolveTab(baseText, localText, otherText, picks) {
     eskiYedek = onceki; yeniYedek = localStorage.getItem(LBK);
     if (localStorage.getItem(KEY) !== otherText || canonical(lbkList().slice(0, 2)) !== canonical(copies)) return geri();
     const next = JSON.stringify(merged.data);
-    localStorage.setItem(KEY, next);
+    yazimNotu(next, otherText); localStorage.setItem(KEY, next);
     seenRaw = okState = next; S = merged.data; tabWarning = ''; ui.edit = null; ui.deneme = {};
     return true;
   } catch (e) { return geri(); }
@@ -202,10 +202,10 @@ function tabDialog() {
   });
 }
 function tabMerge() {
-  tabWarning = '';
+  tabWarning = ''; kiyas = undefined;
   if (hasClaude || DEMO) return;
   try {
-    const cur = localStorage.getItem(KEY); if (!cur || !seenRaw || cur === seenRaw) return;
+    const cur = kiyas = localStorage.getItem(KEY); if (!cur || !seenRaw || cur === seenRaw) return;
     tabanDuzelt(cur);
     const o = JSON.parse(seenRaw), t = JSON.parse(cur);
     if (!validState(o) || !validState(t)) throw Error();
@@ -221,54 +221,72 @@ function tabMerge() {
 /* İki sekme aynı anda yazarsa biri öbürünün kaydını görmeden ezebilir. Yazan sekme, kaydının hangi hallerin üzerine
    kurulduğunu da not eder (ayrı, küçük bir anahtar; kayıtların biçimi değişmez). Öbür sekme bu nota bakıp kendi yazdığının
    görülüp görülmediğini anlar: görülmediyse ikisinin son ortak halinden yeniden birleştirir, görüldüyse (bilerek silme/düzeltme) olduğu gibi kabul eder. */
-const YAZIM = KEY + '.yazim', YER = Math.floor(Math.random() * 6), gorulen = []; /* sekmeler birbirinin notunu ezmesin diye altı yer */
-const parmak = t => { let a = 5381, b = 52711; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a, 33) ^ c; b = Math.imul(b, 31) + c | 0; } return t.length + ':' + a + ':' + b; };
-function gordum(ham) {
-  if (!ham) return ''; let x = gorulen.find(y => y.ham === ham);
-  if (x) gorulen.splice(gorulen.indexOf(x), 1); else x = {ham, p: parmak(ham)};
-  gorulen.push(x); if (gorulen.length > 12) gorulen.shift(); return x.p;
+const YAZIM = KEY + '.yazim', YER = Math.floor(Math.random() * 12), gorulen = []; /* sekmeler birbirinin notunu ezmesin diye on iki yer */
+let kiyas; /* tabMerge'in karşılaştırdığı ham kayıt */
+const parmak = t => { let a = 5381, b = 52711; for (let i = 0; i < t.length; i++) { const c = t.charCodeAt(i); a = Math.imul(a, 33) ^ c; b = Math.imul(b, 31) + c | 0; } return '~' + t.length.toString(36) + '.' + (a >>> 0).toString(36) + '.' + (b >>> 0).toString(36); };
+/* Not: "sıra|bu yazımın kimliği|bir önceki|…". Kimlik her yazımda yenidir; aynı içeriğe geri dönülse de geçmişler karışmaz. */
+function notlar() {
+  const l = []; for (let i = 0; i < 12; i++) try { const x = String(localStorage.getItem(YAZIM + i) || '').split('|').map(y => y.trim()).filter(Boolean); if (x.length > 1) l.push({sira: Number(x[0]) || 0, soy: x.slice(1)}); } catch (e) {}
+  return l.sort((a, b) => b.sira - a.sira);
 }
-function soyu(p) {
-  for (let i = 0; i < 6; i++) try { const l = String(localStorage.getItem(YAZIM + i) || '').split('|'); if (l[0] === p) return l; } catch (e) {}
+function soyu(ham) {
+  const p = parmak(ham), l = notlar(), bas = l.find(x => x.soy[0].endsWith(p)); if (bas) return bas.soy;
+  for (const x of l) { const i = x.soy.findIndex(y => y.endsWith(p)); if (i >= 0) return x.soy.slice(i); }
   return [p];
 }
+function gordum(ham, soy) {
+  if (!ham) return []; const s = soy || soyu(ham), i = gorulen.findIndex(y => y.id === s[0]); if (i >= 0) gorulen.splice(i, 1);
+  gorulen.push({id: s[0], ham, soy: s}); if (gorulen.length > 12) gorulen.shift(); return s;
+}
+const sonGorulen = ham => { for (let i = gorulen.length - 1; i >= 0; i--) if (gorulen[i].ham === ham) return gorulen[i]; };
+/* Notun yeri baştan ayrılır: depo sonradan dolsa da not yazılabilir */
+function notYaz(sira, soy) { let v = sira + '|' + soy.join('|'); while (v.length > 900) v = v.slice(0, v.lastIndexOf('|')); localStorage.setItem(YAZIM + YER, (v + '|').padEnd(901)); }
 function yazimNotu(yeni, taban) {
   if (hasClaude || DEMO) return;
-  try { const t = gordum(taban), p = gordum(yeni); localStorage.setItem(YAZIM + YER, [...new Set([p, ...(t ? soyu(t) : [])])].slice(0, 40).join('|')); } catch (e) {}
+  const eski = taban ? (taban === seenRaw && sonGorulen(taban) || {soy: gordum(taban)}).soy : [], soy = [Math.random().toString(36).slice(2, 8) + parmak(yeni), ...eski];
+  gordum(yeni, soy);
+  try { notYaz(((notlar()[0] || {}).sira || 0) + 1, soy); } catch (e) {}
 }
 /* Depodaki kayıt bu sekmenin son yazdığını görmeden yazıldıysa true: karşılaştırma tabanı son ortak hale çekilir */
 function tabanDuzelt(ham) {
   if (!ham || !seenRaw || ham === seenRaw) return false;
-  gordum(seenRaw); const son = parmak(seenRaw), soy = soyu(parmak(ham)).slice(1), p = soy.find(q => q === son || gorulen.some(y => y.p === q));
-  if (!p || p === son) return false;
-  seenRaw = gorulen.find(y => y.p === p).ham; return true;
+  if (!sonGorulen(seenRaw)) gordum(seenRaw);
+  const son = sonGorulen(seenRaw).id, soy = soyu(ham).slice(1); if (soy.includes(son)) return false; /* son halimizi görmüş: silme ve düzeltmeler bilerek yapılmış */
+  const id = soy.find(q => gorulen.some(y => y.id === q)); if (!id) return false;
+  const o = gorulen.find(y => y.id === id); gorulen.splice(gorulen.indexOf(o), 1); gorulen.push(o); seenRaw = o.ham; return true;
 }
+if (!hasClaude && !DEMO) { gordum(seenRaw); try { if (!localStorage.getItem(YAZIM + YER)) notYaz(((notlar()[0] || {}).sira || 0) + 1, soyu(seenRaw)); } catch (e) {} }
+let koru = ''; /* geri yükleme sürerken az önce alınan güvenlik yedeği, yer açmak için de silinmez */
 function cache() {
   const before = S;
   if (tabMerge() === false) return false;
-  try { const j = JSON.stringify(S), once = localStorage.getItem(KEY); yazimNotu(j, once); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; } catch (e) {}
-  try { localStorage.removeItem(YAZIM + YER); } catch (e) {}
+  /* Birleştirirken öbür sekme yine yazdıysa o yazdığı da katılmadan kaydedilmez */
+  try { for (let i = 0; i < 20 && kiyas && localStorage.getItem(KEY) !== kiyas; i++) { seenRaw = kiyas; gordum(kiyas); if (tabMerge() === false) return false; } } catch (e) { return false; }
+  const taban = kiyas; let eskiNot = null;
+  const yaz = () => { const j = JSON.stringify(S); yazimNotu(j, taban); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; };
+  try { eskiNot = localStorage.getItem(YAZIM + YER); return yaz(); } catch (e) {}
+  /* Kaydedilemeyen halin notu da bırakılmaz */
+  const notGeri = () => { try { if (eskiNot === null) localStorage.removeItem(YAZIM + YER); else localStorage.setItem(YAZIM + YER, eskiNot); } catch (e) {} };
+  notGeri();
   /* Yer kalmadıysa önce eşitleme için tutulan bulut kopyası silinir; asıl kayıt her zaman önceliklidir */
   let oldBase = null;
   try {
-    const j = JSON.stringify(S);
     oldBase = localStorage.getItem(KEY + '.base');
     if (oldBase !== null) localStorage.removeItem(KEY + '.base');
-    localStorage.setItem(KEY, j);
-    seenRaw = okState = j;
-    return true;
+    return yaz();
   } catch (e) {
     /* Hâlâ yer yoksa en eski günlük yedekler birer birer bırakılır; en az bir yedek hep kalır. Yine olmazsa yedekler aynen geri konur. */
     let yedek = null;
     try {
       yedek = localStorage.getItem(LBK); let l = lbkList();
       for (;;) {
-        const dolu = enDolu(l), g = l.filter(x => x !== dolu).sort((a, b) => (/^g/.test(b.id) || zayif(b)) - (/^g/.test(a.id) || zayif(a)) || String(a.at || '').localeCompare(String(b.at || '')))[0];
+        const dolu = enDolu(l), g = l.filter(x => x !== dolu && x.id !== koru).sort((a, b) => (/^g/.test(b.id) || zayif(b)) - (/^g/.test(a.id) || zayif(a)) || String(a.at || '').localeCompare(String(b.at || '')))[0];
         if (!g || l.length < 2) break;
         l = l.filter(x => x !== g); localStorage.setItem(LBK, JSON.stringify(l));
-        try { const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; } catch (e) {}
+        try { return yaz(); } catch (e) { notGeri(); }
       }
     } catch (e) {}
+    notGeri();
     try { if (yedek !== null && localStorage.getItem(LBK) !== yedek) localStorage.setItem(LBK, yedek); } catch (e) {}
     try { if (oldBase !== null && localStorage.getItem(KEY + '.base') === null) localStorage.setItem(KEY + '.base', oldBase); } catch (e) {}
     S = before;
@@ -279,12 +297,12 @@ const lbkList = () => { try { const l = JSON.parse(localStorage.getItem(LBK)); r
 /* Boş ya da örnek kayıtların yedeği, gerçek kayıtların yedeğinin yerini alamaz */
 const zayif = x => !CNT(x.state) || !!(x.state.settings && x.state.settings.ornek);
 const enDolu = l => l.reduce((m, x) => zayif(x) || (m && CNT(x.state) <= CNT(m.state)) ? m : x, null);
-/* Hangi yedekler kalsın: önce yeni alınanlar, sonra geri yükleme/çakışma öncesi son güvenlik kopyası, sonra önceki günlerin son iki günlük yedeği, sonra en dolu yedek, sonra en yeniler.
+/* Hangi yedekler kalsın: önce yeni alınanlar, sonra en dolu yedek, sonra geri yükleme/çakışma öncesi son güvenlik kopyası, sonra önceki günlerin son iki günlük yedeği, sonra en yeniler.
    Art arda geri yükleme ya da sekme çakışması günlük yedekleri silmez. Örnek veri yedekleri en son sıradadır. */
 function lbkSec(l, n, yeni = 1) {
   const eski = l.slice(yeni).sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-  const ger = eski.filter(x => !zayif(x)), dolu = enDolu(eski), bos = l.slice(0, yeni).every(zayif);
-  const sira = [...new Set([...l.slice(0, yeni), ...(bos && dolu ? [dolu] : []), ...ger.filter(x => !/^[ga]/.test(x.id)).slice(0, 1), ...ger.filter(x => /^g/.test(x.id) && x.day !== today()).slice(0, 2), ...(dolu ? [dolu] : []), ...ger, ...eski])].slice(0, n);
+  const ger = eski.filter(x => !zayif(x)), dolu = enDolu(eski);
+  const sira = [...new Set([...l.slice(0, yeni), ...(dolu ? [dolu] : []), ...ger.filter(x => !/^[ga]/.test(x.id)).slice(0, 1), ...ger.filter(x => /^g/.test(x.id) && x.day !== today()).slice(0, 2), ...ger, ...eski])].slice(0, n);
   return [...l.slice(0, yeni), ...eski].filter(x => sira.includes(x));
 }
 /* Yedekler depoyu ağzına kadar doldurmasın: yazdıktan sonra asıl kaydın büyüyebileceği yer kaldı mı denenir, kalmadıysa bir yedek eksiltilir. */
@@ -323,8 +341,8 @@ async function bkSave(path, data, why) {
 }
 async function bkSaveVerified(path, data, why) {
   const id = await bkSave(path, data, why); if (!id) return false;
-  if (!db) { const x = lbkList().find(y => y.id === id); return !!x && canonical(x.state) === canonical(data); }
-  try { const ref = db.doc('backups/' + id); if (typeof ref.get !== 'function') return false; const g = await ref.get(); return !!(g.exists && canonical((g.data() || {}).state) === canonical(data)); } catch (e) { return false; }
+  if (!db) { const x = lbkList().find(y => y.id === id); return !!x && canonical(x.state) === canonical(data) && id; }
+  try { const ref = db.doc('backups/' + id); if (typeof ref.get !== 'function') return false; const g = await ref.get(); return !!(g.exists && canonical((g.data() || {}).state) === canonical(data)) && id; } catch (e) { return false; }
 }
 async function autoBackup() {
   if (!CNT(S) || ST().ornek) return;
@@ -786,7 +804,8 @@ async function restoreState(data, why, msg) {
   preserveBridge(S, next);
   if (bridgeChanged(S, next)) { toast(bridgeWarning); return false; }
   const before = S, snapshot = JSON.stringify(before), eskiYedek = db ? null : localStorage.getItem(LBK), eskiSay = lbkList().length;
-  if (!await bkSaveVerified('onceki', before, why)) {
+  const guvenlik = await bkSaveVerified('onceki', before, why);
+  if (!guvenlik) {
     toast('Güvenlik yedeği alınamadı. Kayıtlar değiştirilmedi.'); return false;
   }
   if (before !== S || snapshot !== JSON.stringify(S)) {
@@ -794,8 +813,9 @@ async function restoreState(data, why, msg) {
   }
   if (!next.invoices) next.invoices = [];
   toOpenSeason(next); /* Kapalı sezonda alınmış bir yedeğe dönülse de uygulama güncel sezonda açılır; kayıtlar değişmez */
-  S = next;
-  if (!save(msg)) {
+  S = next; koru = guvenlik; let oldu = false;
+  try { oldu = save(msg); } finally { koru = ''; }
+  if (!oldu) {
     S = before; ayriSet();
     /* Yükleme olmadı, kayıtlar yerinde: yer açmak için düşen eski yedekler geri konur */
     if (eskiYedek && lbkList().length <= eskiSay) try { localStorage.setItem(LBK, eskiYedek); } catch (e) {}
@@ -1061,7 +1081,8 @@ function matchAyriShips() {
   let n = 0;
   [...activeAyri()].sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no)).forEach(i => { if (used.has(key(i)) || !i.date) return;
     /* Kasa birden çok faturaya uyabiliyorsa ve faturada kap sayısı yoksa tahmin edilmez; "Faturaya bağla" ile elle seçilir */
-    if (!KASA(i) && SH().some(s => s.to === 'ayri' && !s.no && s.date && activeAyri().filter(f => f.date && !used.has(key(f)) && !(s.skip || []).includes(f.no) && days(f.date, s.date) >= 1 && days(f.date, s.date) <= 7).length > 1)) return;
+    const uyuyor = (s, f) => f.date && !(s.skip || []).includes(f.no) && (!recVkn(s) || !recVkn(f) || recVkn(s) === recVkn(f)) && days(f.date, s.date) >= 1 && days(f.date, s.date) <= 7;
+    if (!KASA(i) && SH().some(s => s.to === 'ayri' && !s.no && s.date && !closedS(s.season) && shipmentIsCurrent(s) && uyuyor(s, i) && activeAyri().filter(f => !used.has(key(f)) && uyuyor(s, f)).length > 1)) return;
     const ids = attachShips(i, 'ayri'); if (ids.length) { used.add(key(i)); n += ids.length; } });
   if (n) { save('Giden kasa ' + AYRI() + ' faturasıyla eşleşti'); soft(); }
 }
@@ -1502,7 +1523,7 @@ addEventListener('storage', e => {
     if (localStorage.getItem(KEY) !== e.newValue) return;
     /* Bu sekmenin son kaydı görülmeden üzerine yazıldıysa hemen geri eklenir; açık form varsa beklenmez */
     const ezildi = !db && tabanDuzelt(e.newValue);
-    if (ezildi && ui.edit) {
+    if (ezildi && (ui.edit || document.querySelector('#fa'))) {
       if (!cache()) { if (tabWarning) tabNotice(); else status('Birleşen kayıtlar kaydedilemedi.'); return; }
       ayriSet(); soft(); return;
     }
@@ -1514,11 +1535,11 @@ addEventListener('storage', e => {
     const o = seenRaw ? JSON.parse(seenRaw) : null;
     if (o && validState(o) && canonical(o) !== canonical(S)) {
       if (tabMerge() === false) { if (tabWarning) tabNotice(); else status('Diğer sekmenin kayıtları okunamadı.'); return; }
-      if (canonical(S) === canonical(d)) seenRaw = okState = e.newValue;
+      if (canonical(S) === canonical(d)) { seenRaw = okState = e.newValue; gordum(seenRaw); }
       else if (!cache()) { status(tabWarning || 'Birleşen kayıtlar kaydedilemedi.'); return; }
     } else {
       if (bridgeChanged(S, d)) { status(bridgeWarning); return; }
-      S = d; seenRaw = okState = e.newValue;
+      S = d; seenRaw = okState = e.newValue; gordum(seenRaw);
     }
     if (!S.invoices) S.invoices = []; ayriSet(); soft();
   } catch (x) {}
@@ -2857,7 +2878,7 @@ async function backupsDlg() {
 }
 function keepForm(fn) {
   const vals = {}; document.querySelectorAll('form input,form select').forEach(i => vals[i.id] = i.value);
-  fn(); Object.entries(vals).forEach(([id, v]) => { const i = document.getElementById(id); if (i && id !== 'p-status') i.value = v; });
+  const deneme = ui.deneme; fn(); ui.deneme = deneme; Object.entries(vals).forEach(([id, v]) => { const i = document.getElementById(id); if (i && id !== 'p-status') i.value = v; });
 }
 
 /* ---------- Menü: ayarlar, yedek, dışa aktarma ---------- */

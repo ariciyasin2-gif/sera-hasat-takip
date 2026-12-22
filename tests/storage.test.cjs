@@ -1900,3 +1900,47 @@ test('S26: sekme çakışmasında yarım kalan kasa kaydı fatura ve hasadı de�
   assert.equal(Z.shipments.map(s => s.kasa).join(), '40'); assert.equal(Z.invoices[0].ship.length, 0); assert.equal(Z.harvests[0].kasa, null); assert.equal(Z.harvests[0].date, '2026-12-20');
   Z.expenses[0].amount = 2; b.v26.submitS(); const Y = b.api.state; assert.equal(Y.shipments.length, 1); assert.equal(Y.harvests[0].kasa, 40); assert.equal(Y.invoices[0].ship.join(), Y.shipments[0].id);
 });
+/* İki sekmenin ortak deposu; her sekmede yer numarası sabitlenebilsin diye rastgele sayı test içinde verilir */
+const masraf = (id, amount) => ({id, season: 's1', date: '2026-01-02', cat: 'x', amount});
+test('S26: birleştirme ile yazma arasına giren kayıt da kaybolmaz', async () => {
+  const store = new Map([[key, JSON.stringify(state('local'))]]), a = await boot({store}), b = await boot({store}); let n = 0; const get = store.get.bind(store);
+  b.api.state.expenses.push(masraf('B', 100));
+  store.get = k => { const v = get(k); if (k === key && ++n === 1) { store.get = get; a.api.state.expenses.push(masraf('A', 500)); assert.equal(a.api.save('A'), true); } return v; };
+  assert.equal(b.api.save('B'), true); a.storageEvent(); b.storageEvent();
+  assert.equal(JSON.parse(store.get(key)).expenses.map(x => x.id).sort().join(), 'A,B');
+});
+test('S26: depo sonradan dolsa da aynı anda yazılan iki değişiklik korunur', async () => {
+  const s = state('local'); s.expenses = [masraf('m1', 500), masraf('m2', 100)]; const ham = JSON.stringify(s), store = new Map([[key, ham]]), a = await boot({store}), b = await boot({store}), set = store.set.bind(store);
+  const say = () => [...store].reduce((t, [k, v]) => t + k.length + v.length, 0), sinir = say() + 10;
+  store.set = (k, v) => { const e = store.get(k); if (say() - (e === undefined ? 0 : k.length + e.length) + k.length + v.length > sinir) throw Error('QuotaExceededError'); return set(k, v); };
+  a.api.state.expenses[0].amount = 550; b.api.state.expenses[1].amount = 110; assert.equal(a.api.save('A'), true); const yazan = store.get(key), get = store.get.bind(store);
+  store.get = k => k === key ? ham : get(k); /* B henüz A'nın yazdığını görmüyor */ assert.equal(b.api.save('B'), true); store.get = get; assert.notEqual(store.get(key), yazan);
+  a.storageEvent(); assert.equal(JSON.parse(store.get(key)).expenses.map(x => x.amount).join(), '550,110');
+});
+test('S26: aynı içeriğe geri dönülünce diğer sekme eski kaydı yeniden eklemez', async () => {
+  for (let i = 0; i < 12; i++) {
+    const store = new Map([[key, JSON.stringify(state('local'))]]), a = await boot({store}), b = await boot({store});
+    a.api.state.expenses.push(masraf('M', 100)); a.api.save('A'); b.storageEvent(); const once = structuredClone(b.api.state);
+    b.api.state.payments.push({id: 'P', season: 's1', date: '2026-01-02', amount: 500, type: 'cash'}); b.api.save('B'); a.storageEvent();
+    assert.equal(await b.api.restoreState(once, 'Test', 'Yüklendi'), true); a.storageEvent(); b.storageEvent(); assert.equal(JSON.parse(store.get(key)).payments.length, 0);
+  }
+});
+test('S26: geri yükleme, yer açmak için az önce aldığı güvenlik yedeğini silmez', async () => {
+  const s = state('x'); s.harvests = []; s.expenses = [masraf('tek', 1)]; const ham = JSON.stringify(s), eski = JSON.stringify([kopya('onceki-1', gunOnce(2), 25)]), buyuk = {...state('b'), expenses: Array.from({length: 40}, (_, i) => masraf('b' + i, 1))};
+  let yuklendi = 0, red = 0;
+  for (let pay = 500; pay < 9000; pay += 250) {
+    const store = kotali(key.length + ham.length + backups.length + eski.length + pay, [[key, ham], [backups, eski]]), b = await boot({store});
+    if (await b.api.restoreState(structuredClone(buyuk), 'Test', 'Yüklendi')) { yuklendi++; assert.ok(JSON.parse(store.get(backups)).some(x => (x.state.expenses || []).some(e => e.id === 'tek')), String(pay)); }
+    else { red++; assert.equal(store.get(key), ham); assert.ok(JSON.parse(store.get(backups)).some(x => x.id === 'onceki-1'), 'red ' + pay); }
+  }
+  assert.ok(yuklendi && red);
+});
+test('S26: iki yeni kopya eklenirken de en dolu yedek kalır', async () => {
+  const b = await boot(), eski = [kopya('onceki-1', gunOnce(1), 2), kopya('g1', gunOnce(1), 5), kopya('g2', gunOnce(2), 5), kopya('g3', gunOnce(3), 500)];
+  assert.equal(b.v26.lbkYaz([kopya('s1', gunOnce(0), 6), kopya('s2', gunOnce(0), 6), ...eski], 2), true); assert.ok(b.v26.lbkList().some(x => x.id === 'g3'));
+});
+test('S26: eski belirsiz kasa, sonraki faturanın kendi kasasına bağlanmasını engellemez', async () => {
+  const b = await boot(), S = b.api.state, k = (id, date) => ({id, season: 's1', date, kasa: 10, to: 'ayri', toName: 'Koop', toVkn: '1', skip: [], no: null}); S.settings = {ayri: 'Koop', ayriVkn: '1'};
+  S.ayriKayit = [['K1', '2026-10-02'], ['K2', '2026-10-03'], ['K3', '2026-12-12']].map(([n, d]) => inv(n, d, [{qty: 100, price: 5}], 500)); S.shipments = [k('s1', '2026-10-01'), k('s2', '2026-12-10')];
+  b.v.setAyri(); b.v26.matchAyriShips(); assert.equal(S.shipments.map(s => s.no).join(), ',K3');
+});
