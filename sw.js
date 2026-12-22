@@ -1,4 +1,4 @@
-const CACHE = 'sera-hasat-takip-v35';
+const CACHE = 'sera-hasat-takip-v36';
 const FILES = ['./', 'index.html', 'app.js', 'seed.js', 'manifest.webmanifest', 'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png'];
 const appFiles = new Map(FILES.map(file => {
   const url = new URL(file, self.location.href);
@@ -16,9 +16,9 @@ self.addEventListener('fetch', e => {
   if (!cacheRequest) return;
   const cached = async () => { try { const c = await caches.open(CACHE); return await c.match(cacheRequest); } catch (err) { return undefined; } };
   const net = fetch(e.request).then(async r => {
-    if (r.ok) {
-      try { const copy = r.clone(), c = await caches.open(CACHE); await c.put(cacheRequest, copy); } catch (err) { /* Kota/disk hatası ağ yanıtını etkilemez. */ }
-    }
+    /* Sunucu geçici hata verirse (404, 503) hata sayfası yerine telefondaki kopya açılır. */
+    if (!r.ok) return await cached() || r;
+    try { const copy = r.clone(), c = await caches.open(CACHE); await c.put(cacheRequest, copy); } catch (err) { /* Kota/disk hatası ağ yanıtını etkilemez. */ }
     return r;
   });
   if (e.waitUntil) e.waitUntil(net.then(() => {}, () => {}));

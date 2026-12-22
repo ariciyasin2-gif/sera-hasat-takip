@@ -8,14 +8,16 @@ const $ = s => document.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const pad = n => String(n).padStart(2, '0');
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); };
-const pd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const pd = s => { const [y, m, d] = String(s).slice(0, 10).split('-').map(Number); return new Date(y, m - 1, d); };
 const fd = s => s ? (() => { const d = pd(s); return d.getDate() + ' ' + MONTHS[d.getMonth()] + ' ' + d.getFullYear(); })() : 'Tarihsiz';
-const num = (n, f = 2) => Number(n || 0).toLocaleString('tr-TR', {minimumFractionDigits: f, maximumFractionDigits: f});
-const TL = (n, f = 2) => '₺' + num(n, f);
+/* Biçimleyici basamak sayısı başına bir kez kurulur; sayfa çizimi yarı yarıya hızlanır */
+const NF = {};
+const num = (n, f = 2) => (NF[f] || (NF[f] = new Intl.NumberFormat('tr-TR', {minimumFractionDigits: f, maximumFractionDigits: f}))).format(Number(n || 0));
+const TL = (n, f = 2) => (Number(n) < 0 && num(Math.abs(n), f) !== num(0, f) ? '−₺' : '₺') + num(Math.abs(Number(n) || 0), f);
 const KG = n => num(n, 1) + ' kg';
 const parse = s => {
   s = String(s ?? '').replace(/\s|₺/g, '');
-  if (/^[+-]?\d{1,3}(\.\d{3})+(,\d*)?$/.test(s)) s = s.replace(/\./g, '');
+  if (/^[+-]?[1-9]\d{0,2}(\.\d{3})+(,\d*)?$/.test(s)) s = s.replace(/\./g, '');
   if (!/^[+-]?(?:\d+[.,]?\d*|[.,]\d+)$/.test(s)) return NaN;
   const n = Number(s.replace(',', '.'));
   return Number.isFinite(n) ? n : NaN;
@@ -41,7 +43,8 @@ function recoveryScreen(raw) {
   $('#more').hidden = true;
   $('#nav').style.display = 'none';
   const view = $('#view');
-  view.innerHTML = '<section class="card"><h2>Veri kurtarma</h2><p role="alert">Kayıtların üzerine yazılmadı. Tarayıcı verilerini silmeyin. Depolama iznini ve boş alanı kontrol edin.</p><button class="pri" id="retry">Yeniden dene</button></section>';
+  view.className = 'kurtar';
+  view.innerHTML = '<section class="card"><h2>Veri kurtarma</h2><p role="alert">Kayıtların üzerine yazılmadı. Tarayıcı verilerini silmeyin. Önce yeniden deneyin; olmazsa ham kaydı indirip aşağıdaki yedeklerden biriyle açın.</p><button class="pri" id="retry">Yeniden dene</button></section>';
   $('#retry').onclick = () => location.reload();
   function download(label, name, value) {
     const a = document.createElement('a');
@@ -52,7 +55,22 @@ function recoveryScreen(raw) {
   if (typeof raw === 'string') download('Ham kaydı indir', 'sera-ham-kayit.json', raw);
   try {
     for (const x of JSON.parse(localStorage.getItem(LBK) || '[]')) {
-      if (x && validState(x.state)) download('Yedeği indir · ' + x.at, 'sera-yedek-' + x.day + '.json', JSON.stringify(x.state));
+      if (!x || !validState(x.state)) continue;
+      const g = new Date(x.at), ne = Number.isNaN(g.getTime()) ? String(x.day || '') : g.toLocaleString('tr-TR', {day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit'});
+      const b = document.createElement('button');
+      b.className = 'pri'; b.type = 'button';
+      b.textContent = ne + ' yedeğiyle aç · ' + x.state.harvests.length + ' hasat';
+      b.onclick = () => {
+        if (!window.confirm(ne + ' tarihli yedekle açılsın mı? Okunamayan kayıt silinmez, bu telefonda ayrıca saklanır.')) return;
+        try {
+          /* Okunamayan ham kayıt önce ayrı bir yere konur; konamazsa hiçbir şey değiştirilmez */
+          const saf = KEY + '.bozuk-' + Date.now(), simdi = localStorage.getItem(KEY);
+          if (simdi !== null) { localStorage.setItem(saf, simdi); if (localStorage.getItem(saf) !== simdi) throw Error('kopya'); }
+          localStorage.setItem(KEY, JSON.stringify(x.state)); location.reload();
+        } catch (e) { window.alert('Yedekle açılamadı; hiçbir kayıt değiştirilmedi. Önce ham kaydı ve yedeği indir.'); }
+      };
+      view.append(b);
+      download('Bu yedeği indir', 'sera-yedek-' + x.day + '.json', JSON.stringify(x.state));
     }
   } catch (e) { /* Ana kayıt, yedek listesi okunamasa da indirilebilir. */ }
 }
@@ -74,7 +92,7 @@ let seenRaw = raw ?? JSON.stringify(S);
 let okState = null;
 try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (e) {}
 
-const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque', info: new Set()};
+const ui = {more: false, edit: null, cat: 'Tümü', ptype: 'cheque', info: new Set(), say: {}, taslak: {}, deneme: {}};
 /* Uygulama kapalı bir sezonda açılmasın: açılışta (ve ilk bulut yüklemesinde) güncel sezona geçilir. Kayıtlara dokunulmaz. */
 function toOpenSeason(x) {
   const cur = (x.seasons || []).find(s => s.id === x.active), open = (x.seasons || []).filter(s => !s.closed).slice(-1)[0];
@@ -133,12 +151,11 @@ function resolveTab(baseText, localText, otherText, picks) {
       id: 'sekme-' + at + '-' + i, at, day: today(), counts: cnts(state), state,
       why: i ? 'Seçimden önce diğer sekme' : 'Seçimden önce bu sekme'
     }));
-    const list = [...copies, ...lbkList()];
-    localStorage.setItem(LBK, JSON.stringify(list));
+    if (!lbkYaz([...copies, ...lbkList()], 2)) return false;
     if (localStorage.getItem(KEY) !== otherText || canonical(lbkList().slice(0, 2)) !== canonical(copies)) return false;
     const next = JSON.stringify(merged.data);
     localStorage.setItem(KEY, next);
-    seenRaw = okState = next; S = merged.data; tabWarning = ''; ui.edit = null;
+    seenRaw = okState = next; S = merged.data; tabWarning = ''; ui.edit = null; ui.deneme = {};
     return true;
   } catch (e) { return false; }
 }
@@ -158,11 +175,11 @@ function tabDialog() {
       const extra = fields.filter(k => v && v[k] != null && x.mine?.[k] !== x.theirs?.[k]).map(k => v[k]);
       return [recDesc(x.c,v), ...extra].join(' · ');
     };
-    return '<fieldset><legend>' + esc(x.c === 'settings' ? 'Ayarlar · ' + x.id.slice(9) : CDESC[x.c] || x.c) + '</legend>' +
+    return '<fieldset class="secim"><legend>' + esc(x.c === 'settings' ? 'Ayarlar · ' + x.id.slice(9) : CDESC[x.c] || x.c) + '</legend>' +
       ['mine','theirs'].map((side,k) => '<label><input type="radio" required name="pick'+i+'" value="'+side+'"> ' +
       (k ? 'Diğer sekme' : 'Bu sekme') + ' · ' + esc(label(x[side])) + '</label>').join('') + '</fieldset>';
   }).join('');
-  dialog('<h3>Sekmelerde farklı kayıtlar var</h3><p>Her kayıt için kalacak sürümü seçin. İki kopya da önce yedeklenecek.</p><form>'+rows+'<div class="btns"><button type="button" data-close>Sonra</button><button class="pri">Seçimleri uygula</button></div></form>', d => {
+  dialog('<h3>Sekmelerde farklı kayıtlar var</h3><p>Her kayıt için kalacak sürümü seçin. İki kopya da önce yedeklenecek.</p><form>'+rows+'<div class="btns"><button type="button" class="sec" data-close>Sonra</button><button class="pri">Seçimleri uygula</button></div></form>', d => {
     d.querySelector('form').onsubmit = e => {
       e.preventDefault(); e.stopPropagation();
       const choices = new FormData(e.target);
@@ -189,10 +206,12 @@ function tabMerge() {
     S = m.data;
   } catch (e) { return false; }
 }
+/* Son yazmadan önceki ortak hal. İki sekme tam aynı anda yazarsa ezilen kayıt bununla fark edilir ve geri eklenir. */
+let sonYazma = null;
 function cache() {
   const before = S;
   if (tabMerge() === false) return false;
-  try { const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; } catch (e) {}
+  try { const j = JSON.stringify(S), once = localStorage.getItem(KEY); localStorage.setItem(KEY, j); sonYazma = {once, at: Date.now()}; seenRaw = okState = j; return true; } catch (e) {}
   /* Yer kalmadıysa önce eşitleme için tutulan bulut kopyası silinir; asıl kayıt her zaman önceliklidir */
   let oldBase = null;
   try {
@@ -203,16 +222,48 @@ function cache() {
     seenRaw = okState = j;
     return true;
   } catch (e) {
+    /* Hâlâ yer yoksa en eski günlük yedekler birer birer bırakılır; en az bir yedek hep kalır. Yine olmazsa yedekler aynen geri konur. */
+    let yedek = null;
+    try {
+      yedek = localStorage.getItem(LBK); let l = lbkList();
+      for (;;) {
+        const g = l.filter(x => /^g/.test(x.id)).sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')))[0];
+        if (!g || l.length < 2) break;
+        l = l.filter(x => x !== g); localStorage.setItem(LBK, JSON.stringify(l));
+        try { const j = JSON.stringify(S); localStorage.setItem(KEY, j); seenRaw = okState = j; return true; } catch (e) {}
+      }
+    } catch (e) {}
+    try { if (yedek !== null && localStorage.getItem(LBK) !== yedek) localStorage.setItem(LBK, yedek); } catch (e) {}
     try { if (oldBase !== null && localStorage.getItem(KEY + '.base') === null) localStorage.setItem(KEY + '.base', oldBase); } catch (e) {}
     S = before;
     return false;
   }
 }
-const lbkList = () => { try { return JSON.parse(localStorage.getItem(LBK)) || []; } catch (e) { return []; } };
-function lbkSave(path, data, why) {
-  const l = lbkList().filter(x => x.id !== path); l.unshift({id: path, at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))});
-  for (let n = Math.min(l.length, 5); n > 0; n--) { try { localStorage.setItem(LBK, JSON.stringify(l.slice(0, n))); return true; } catch (e) {} }
+const lbkList = () => { try { const l = JSON.parse(localStorage.getItem(LBK)); return Array.isArray(l) ? l.filter(x => x && typeof x === 'object' && x.id) : []; } catch (e) { return []; } };
+/* Hangi yedekler kalsın: önce yeni alınanlar, sonra geri yükleme/çakışma öncesi son güvenlik kopyası, sonra önceki günlerin son iki günlük yedeği, sonra en dolu yedek, sonra en yeniler.
+   Art arda geri yükleme ya da sekme çakışması günlük yedekleri silmez. Örnek veri yedekleri en son sıradadır. */
+function lbkSec(l, n, yeni = 1) {
+  const ornek = x => !!(x.state && x.state.settings && x.state.settings.ornek), eski = l.slice(yeni).sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+  const ger = eski.filter(x => !ornek(x)), dolu = ger.reduce((m, x) => !m || CNT(x.state) > CNT(m.state) ? x : m, null);
+  const sira = [...new Set([...l.slice(0, yeni), ...ger.filter(x => !/^[ga]/.test(x.id)).slice(0, 1), ...ger.filter(x => /^g/.test(x.id) && x.day !== today()).slice(0, 2), ...(dolu ? [dolu] : []), ...ger, ...eski])].slice(0, n);
+  return [...l.slice(0, yeni), ...eski].filter(x => sira.includes(x));
+}
+/* Yedekler depoyu ağzına kadar doldurmasın: yazdıktan sonra asıl kaydın büyüyebileceği yer kaldı mı denenir, kalmadıysa bir yedek eksiltilir. */
+function lbkYaz(l, yeni = 1) {
+  const eski = localStorage.getItem(LBK), yer = KEY + '.yer';
+  for (let n = Math.max(yeni, Math.min(l.length, 5)); n >= yeni; n--) {
+    try {
+      localStorage.setItem(LBK, JSON.stringify(lbkSec(l, n, yeni)));
+      if (n > yeni) localStorage.setItem(yer, 'x'.repeat(Math.max(100000, Math.round(JSON.stringify(l[0].state).length / 4))));
+      return true;
+    } catch (e) {} finally { try { localStorage.removeItem(yer); } catch (e) {} }
+  }
+  /* Yeni yedek hiç sığmadıysa eskiler olduğu gibi kalır */
+  try { if (eski !== null && localStorage.getItem(LBK) !== eski) localStorage.setItem(LBK, eski); } catch (e) {}
   return false;
+}
+function lbkSave(path, data, why) {
+  return lbkYaz([{id: path, at: stamp(), day: today(), why, counts: cnts(data), state: JSON.parse(JSON.stringify(data))}, ...lbkList().filter(x => x.id !== path)]);
 }
 /* ---------- Veri güvenliği: otomatik yedekler ---------- */
 /* Yedek ve eksilme kontrolü için bütün kayıt türleri sayılır (giden kasa ve ikinci alıcı kayıtları dahil) */
@@ -322,6 +373,12 @@ function merge3(base, mine, theirs, pick = {}, tabs = false) {
         if (!t) { put(k, m); if (c === 'harvests') mineOnly.set(k, m); }
         else if (!same(m, t)) {
           if (c === 'invoices') {
+            /* Bu tarafta fatura elle girilmiş hasada bağlandı, öbür tarafta kendiliğinden yeni satır açıldıysa ve o satıra dokunulmadıysa bağlı olan kalır; aynı mal iki kez sayılmaz. */
+            const bag = (m.links || []).flatMap(l => l.harvestIds || []);
+            const oto = !m.added && bag.length && t.added && !(t.links || []).length ? (out.harvests || []).find(h => h.id === t.added) : null;
+            if (oto && !bag.includes(oto.id) && oto.invoiceNo === t.no && oto.created && oto.created === oto.updated && !(base.harvests || []).some(h => h.id === oto.id) && bag.every(id => out.harvests.some(h => h.id === id))) {
+              out.harvests = out.harvests.filter(h => h.id !== oto.id); put(k, m); continue;
+            }
             /* Aynı faturadan iki cihazda açılan yeni hasatlardan yalnız birini al. */
             const local = m.added && mineOnly.get(String(m.added));
             if (!local || !local.invoiceNo || local.invoiceNo !== m.no) continue;
@@ -367,7 +424,13 @@ function merge3(base, mine, theirs, pick = {}, tabs = false) {
     }
   }
   for (const k of Object.keys(mine)) if (!RCOLS.includes(k) && k !== 'settings' && canonical(mine[k]) !== canonical(base[k]) && canonical(theirs[k]) === canonical(base[k])) out[k] = JSON.parse(JSON.stringify(mine[k]));
-  if (!(out.seasons || []).some(x => x.id === out.active)) out.active = theirs.active;
+  /* Bir tarafta kaldırılan sezona öbür tarafta kayıt girildiyse sezon geri konur; kayıt hiçbir toplamda görünmez kalmasın */
+  const var_ = new Set((out.seasons || []).map(x => x.id));
+  for (const c of ['harvests', 'expenses', 'payments', 'shipments', 'tpay', 'invoices', 'ayriKayit']) for (const x of out[c] || []) if (x && x.season && !var_.has(x.season)) {
+    const z = [mine, theirs, base].flatMap(s => s.seasons || []).find(s => s.id === x.season);
+    if (z) { out.seasons.push(JSON.parse(JSON.stringify(z))); var_.add(z.id); }
+  }
+  if (!(out.seasons || []).some(x => x.id === out.active)) out.active = var_.has(theirs.active) ? theirs.active : mine.active;
   return {data: out, clash};
 }
 /* Bu cihazda gönderilmemiş değişiklik varken bulut değiştiyse: çakışma yoksa birleştir, varsa eşitlemeyi durdurup sor */
@@ -619,10 +682,11 @@ function save(msg) {
   return true;
 }
 const stateCopy = () => JSON.parse(JSON.stringify(S));
+/* Sayfa yenilenirken o sırada başka bir formda yazılmış olanlar silinmez */
 function saveRollback(before, msg) {
-  if (save(msg)) { render(); return true; }
+  if (save(msg)) { keepRender(); return true; }
   S = before;
-  render();
+  keepRender();
   return false;
 }
 // Eski yedeklerde bağlantı eksik olabilir. Anahtarı farklı bir adrese taşımayın.
@@ -643,7 +707,7 @@ function restoreProblem(d) {
   const date = v => {
     if (v == null || v === '') return true;
     if (typeof v !== 'string') return false;
-    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T.*)?$/.exec(v); if (!m) return false;
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T[\d:.]*)?(?:Z|[+-]\d{2}:?\d{2})?$/.exec(v); if (!m) return false;
     const y = Number(m[1]), mo = Number(m[2]), day = Number(m[3]);
     const dt = new Date(Date.UTC(y, mo - 1, day));
     return mo >= 1 && mo <= 12 && day >= 1 && dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === day;
@@ -660,8 +724,10 @@ function restoreProblem(d) {
   for (const k of ['expenses', 'payments', 'tpay']) for (const x of d[k] || []) if (!x.id || !date(x.date) || !numOk(x.amount) || !date(x.due)) return k === 'expenses' ? 'masraf' : 'tahsilat';
   for (const x of d.shipments || []) if (!x.id || typeof x.date !== 'string' || !date(x.date) || !numOk(x.kasa) || !arr(x.skip) || (x.skip || []).some(v => typeof v !== 'string')) return 'giden kasa';
   const invoices = [...(d.invoices || []), ...(d.ayriKayit || []), ...(d.ornekAyri || []), ...(d.ayriFaturalar || [])];
+  /* Diğer alıcının faturası e-postada nasılsa öyle saklanır; tarihi boş olabilir. Uygulama kendi yedeğini geri çevirmesin. */
+  const ayriF = new Set([...(d.ayriKayit || []), ...(d.ayriFaturalar || [])]);
   for (const i of invoices) {
-    if (!obj(i) || !i.no || typeof i.date !== 'string' || !date(i.date) || !Array.isArray(i.lines) || !i.lines.every(obj) || !arr(i.deductions) || (i.deductions || []).some(x => !obj(x)) || !arr(i.links) || !arr(i.left) || !arr(i.ship) || (i.notes != null && (!Array.isArray(i.notes) || i.notes.some(x => typeof x !== 'string'))) || (i.deleted != null && (!Array.isArray(i.deleted) || i.deleted.some(x => typeof x !== 'string'))) || (i.addedLines != null && (!Array.isArray(i.addedLines) || i.addedLines.some(x => !Number.isInteger(x) || x < 0 || x >= i.lines.length))) || (i.ship || []).some(x => typeof x !== 'string')) return 'fatura';
+    if (!obj(i) || !i.no || (typeof i.date !== 'string' && !(i.date == null && ayriF.has(i))) || !date(i.date) || !Array.isArray(i.lines) || !i.lines.every(obj) || !arr(i.deductions) || (i.deductions || []).some(x => !obj(x)) || !arr(i.links) || !arr(i.left) || !arr(i.ship) || (i.notes != null && (!Array.isArray(i.notes) || i.notes.some(x => typeof x !== 'string'))) || (i.deleted != null && (!Array.isArray(i.deleted) || i.deleted.some(x => typeof x !== 'string'))) || (i.addedLines != null && (!Array.isArray(i.addedLines) || i.addedLines.some(x => !Number.isInteger(x) || x < 0 || x >= i.lines.length))) || (i.ship || []).some(x => typeof x !== 'string')) return 'fatura';
     if ((i.links || []).some(L => !obj(L) || !Number.isInteger(L.line) || !i.lines[L.line] || !Array.isArray(L.harvestIds))) return 'fatura bağlantısı';
     if ((i.left || []).some(k => !Number.isInteger(k) || !i.lines[k])) return 'fatura';
   }
@@ -678,7 +744,7 @@ async function restoreState(data, why, msg) {
   delete next.ayriEksik; delete next.ayriFaturalar;
   preserveBridge(S, next);
   if (bridgeChanged(S, next)) { toast(bridgeWarning); return false; }
-  const before = S, snapshot = JSON.stringify(before);
+  const before = S, snapshot = JSON.stringify(before), eskiYedek = db ? null : localStorage.getItem(LBK), eskiSay = lbkList().length;
   if (!await bkSaveVerified('onceki', before, why)) {
     toast('Güvenlik yedeği alınamadı. Kayıtlar değiştirilmedi.'); return false;
   }
@@ -688,20 +754,36 @@ async function restoreState(data, why, msg) {
   if (!next.invoices) next.invoices = [];
   toOpenSeason(next); /* Kapalı sezonda alınmış bir yedeğe dönülse de uygulama güncel sezonda açılır; kayıtlar değişmez */
   S = next;
-  if (!save(msg)) { S = before; ayriSet(); return false; }
+  if (!save(msg)) {
+    S = before; ayriSet();
+    /* Yükleme olmadı, kayıtlar yerinde: yer açmak için düşen eski yedekler geri konur */
+    if (eskiYedek && lbkList().length <= eskiSay) try { localStorage.setItem(LBK, eskiYedek); } catch (e) {}
+    return false;
+  }
   ayriSet();
   ui.edit = null;
   return true;
 }
 const editing = () => { const a = document.activeElement; return a && /INPUT|SELECT|TEXTAREA/.test(a.tagName) && a.closest('form'); };
 /* Arka planda gelen güncellemeler (Gmail, bulut, yedek) sayfayı yenilerken formda yazılanları silmesin */
-function keepRender() {
-  const box = x => x.type === 'checkbox' || x.type === 'radio';
-  const keep = [...document.querySelectorAll('#view form input, #view form select, #view form textarea')].filter(x => x.id && (box(x) ? x.checked !== x.defaultChecked : x.value !== x.defaultValue)).map(x => [x.id, box(x) ? x.checked : x.value]);
-  const ed = ui.edit && ui.edit.id; render();
-  if (!keep.length || (ui.edit && ui.edit.id) !== ed) return;
-  keep.forEach(([id, v]) => { const x = document.getElementById(id); if (!x) return; if (typeof v === 'boolean') x.checked = v; else x.value = v; });
+const duzenlenen = () => ui.edit && (S[ARR[ui.edit.t]] || []).find(x => x.id === ui.edit.id);
+/* Form açıkken kayıt başka yerden değiştiyse eski değerler üzerine yazılmaz: form güncel haliyle yenilenir, yazılanlar korunur, kullanıcı bir kez daha onaylar */
+function bayat() {
+  const x = duzenlenen(); if (!x || !ui.edit.asil || JSON.stringify(x) === ui.edit.asil) return false;
+  keepRender(); fail('Bu kayıt sen düzenlerken değişti. Form güncel haliyle yenilendi; kontrol edip yeniden kaydet.'); return true;
+}
+const kutu = x => x.type === 'checkbox' || x.type === 'radio';
+const formDegisti = x => kutu(x) ? x.checked !== x.defaultChecked : x.tagName === 'SELECT' ? x.selectedIndex !== Math.max(0, [...x.options].findIndex(o => o.defaultSelected)) : x.value !== x.defaultValue;
+const formOku = () => [...document.querySelectorAll('#view form input, #view form select, #view form textarea')].filter(x => x.id && formDegisti(x)).map(x => [x.id, kutu(x) ? x.checked : x.value]);
+function formYaz(keep) {
+  if (!keep || !keep.length) return;
+  keep.forEach(([id, v]) => { const x = document.getElementById(id); if (!x || x.disabled) return; if (typeof v === 'boolean') x.checked = v; else x.value = v; });
   if ($('#h-kg')) calcH();
+}
+function keepRender() {
+  /* Düzenlenen kayıt bu arada kapandıysa eski değerler yeni kayıt formuna taşınmaz */
+  const keep = formOku(), once = ui.cizilen; render();
+  if ((ui.edit ? ui.edit.id : null) === (once || null)) formYaz(keep);
 }
 function soft() { if (editing() || document.querySelector('.dlg')) deferred = true; else keepRender(); }
 document.addEventListener('focusout', () => setTimeout(() => { if (deferred && !editing() && !document.querySelector('.dlg')) { deferred = false; keepRender(); } }, 50));
@@ -939,10 +1021,12 @@ function matchAyriShips() {
   [...activeAyri()].sort((a, b) => (a.date + a.no).localeCompare(b.date + b.no)).forEach(i => { if (used.has(key(i)) || !i.date) return; const ids = attachShips(i, 'ayri'); if (ids.length) { used.add(key(i)); n += ids.length; } });
   if (n) { save('Giden kasa ' + AYRI() + ' faturasıyla eşleşti'); soft(); }
 }
-function harvestFromLines(inv, idx, net) {
+function harvestFromLines(inv, idx, net, id) {
   const ls = idx.map(i => inv.lines[i]), prices = [...new Set(ls.map(l => Number(l.price)))], created = stamp();
-  const sh = shipsOf(inv), kasa = sh.reduce((t, s) => t + Number(s.kasa), 0) || null;
-  const h = {id: uid(), season: inv.season || openSeason(), date: sh.length === 1 ? sh[0].date : inv.date, kasa, kasaFrom: kasa ? 'ship' : undefined, dateFrom: sh.length === 1 ? 'ship' : undefined, kg: ls.reduce((t, l) => t + Number(l.qty), 0), price: prices.length === 1 ? prices[0] : null, net,
+  /* Faturanın kasası başka bir hasadına zaten yazıldıysa ikinci kez sayılmaz */
+  const kasali = S.harvests.some(h => Number(h.kasa) > 0 && (h.id === inv.added || (inv.links || []).some(L => L.harvestIds.includes(h.id))));
+  const sh = shipsOf(inv), kasa = kasali ? null : sh.reduce((t, s) => t + Number(s.kasa), 0) || null;
+  const h = {id: id || uid(), season: inv.season || openSeason(), date: sh.length === 1 ? sh[0].date : inv.date, kasa, kasaFrom: kasa ? 'ship' : undefined, dateFrom: sh.length === 1 ? 'ship' : undefined, kg: ls.reduce((t, l) => t + Number(l.qty), 0), price: prices.length === 1 ? prices[0] : null, net,
     donum: DON() || null, area: AREA() || null, kime: ST().halci ? HALCI() : null, lines: ls, invoiceNo: inv.no, created, updated: created};
   S.harvests.push(h); return h.id;
 }
@@ -1020,7 +1104,7 @@ function restoreMissing() {
     }
     (inv.links || []).forEach(L => {
       if (L.harvestIds.every(x => has.has(x))) return;
-      if (L.harvestIds.every(x => !has.has(x)) && !L.harvestIds.some(x => del.has(x)) && isUrun(inv.lines[L.line])) { const id = harvestFromLines(inv, [L.line], share(inv, [L.line])); L.harvestIds = [id]; has.add(id); n++; }
+      if (L.harvestIds.every(x => !has.has(x)) && !L.harvestIds.some(x => del.has(x)) && isUrun(inv.lines[L.line])) { /* Eski kimlik yeniden kullanılır: iki sekme aynı hasadı ayrı ayrı eklerse çift sayılmaz */ const id = harvestFromLines(inv, [L.line], share(inv, [L.line]), L.harvestIds[0]); L.harvestIds = [id]; has.add(id); n++; }
     });
     if (inv.added && !has.has(inv.added) && !del.has(inv.added)) {
       /* Sadece faturadan eklenmiş olan satırlar yeniden eklenir; elle girilmiş hasada bağlı satırlar ikinci kez sayılmaz.
@@ -1029,7 +1113,7 @@ function restoreMissing() {
       const linked = new Set((inv.links || []).map(L => L.line)), free = inv.lines.map((l, i) => i).filter(i => isUrun(inv.lines[i]) && !linked.has(i));
       const idx = Array.isArray(inv.addedLines) ? inv.addedLines.filter(k => inv.lines[k] && isUrun(inv.lines[k]) && !linked.has(k)) : linked.size ? null : free;
       if (idx === null) { inv.added = null; inv.left = free; sor++; }
-      else if (idx.length) { inv.added = harvestFromLines(inv, idx, share(inv, idx)); inv.addedLines = idx; has.add(inv.added); n++; }
+      else if (idx.length) { inv.added = harvestFromLines(inv, idx, share(inv, idx), inv.added); inv.addedLines = idx; has.add(inv.added); n++; }
     }
   });
   let f = 0; S.invoices.forEach(inv => { if ((inv.ship || []).length) { const k = inv.ship.filter(id => { const x = SH().find(s => s.id === id); return x && x.no === inv.no; }); if (k.length !== inv.ship.length) { inv.ship = k; f++; } } });
@@ -1053,7 +1137,11 @@ function importInbox() {
 }
 const isUrun = l => { const u = norm(URUN()); return !u || norm(l && l.item).includes(u); };
 /* Eski sürümlerde faturaya sezon yazılmıyordu: bağlı olduğu hasatın sezonu kullanılır */
-const invSeason = i => i.season || (S.harvests.find(h => h.id === i.added || (i.links || []).some(L => L.harvestIds.includes(h.id))) || {}).season || null;
+const invSeason = i => { if (i.season) return i.season;
+  const bu = h => h && (h.id === i.added || (i.links || []).some(L => L.harvestIds.includes(h.id))), h = S.harvests.find(bu) || ((S.trash || []).find(x => x && x.t === 'h' && bu(x.item)) || {}).item;
+  if (h && h.season) return h.season;
+  /* Hasadı da yoksa tarihi hangi sezona düşüyorsa o; yoksa her yeni sezonun borcuna yeniden eklenirdi */
+  const d = String(i.date || ''), z = d && S.seasons.filter(s => s.start && s.start <= d && (!s.closed || (typeof s.closed === 'string' && d <= s.closed))); return z && z.length === 1 ? z[0].id : null; };
 const inSeason = i => { const s = invSeason(i); return !s || s === S.active; };
 const invOf = id => S.invoices.find(i => i.added === id || (i.links || []).some(l => l.harvestIds.includes(id)));
 
@@ -1361,6 +1449,15 @@ addEventListener('storage', e => {
   if (e.key !== KEY || !e.newValue || db) return;
   try {
     if (localStorage.getItem(KEY) !== e.newValue) return;
+    const y = sonYazma; sonYazma = null;
+    if (y && y.once && !DEMO && !hasClaude && Date.now() - y.at < 5000 && canonical(S) === canonical(JSON.parse(seenRaw))) {
+      const a = JSON.parse(y.once), z = JSON.parse(e.newValue);
+      if (validState(a) && validState(z)) { const m = merge3(a, S, z, {}, true);
+        if (!m.clash.length && validState(m.data) && !bridgeChanged(z, m.data) && !bridgeChanged(S, m.data) && canonical(m.data) !== canonical(z)) {
+          S = m.data; seenRaw = e.newValue; if (!cache()) { status('Birleşen kayıtlar kaydedilemedi.'); return; }
+          ayriSet(); soft(); return;
+        } }
+    }
     if (ui.edit || document.querySelector('#fa')) {
       status('Diğer sekmede kayıt değişti. Kaydederken iki sürüm karşılaştırılacak.');
       return;
@@ -1383,7 +1480,7 @@ function AREA() { return String(ST().area || '').trim(); }
 function DON() { return Number(ST().donum) || 0; }
 const season = () => S.seasons.find(s => s.id === S.active) || S.seasons[0];
 const inS = a => a.filter(x => x.season === S.active);
-const byDate = (a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || '').localeCompare(a.created || '');
+const byDate = (a, b) => String(b.date || '').localeCompare(String(a.date || '')) || String(b.created || '').localeCompare(String(a.created || ''));
 function totals(id = S.active) {
   const h = S.harvests.filter(x => x.season === id), e = S.expenses.filter(x => x.season === id), p = S.payments.filter(x => x.season === id);
   const kg = sum(h, x => x.kg), net = sum(h, x => x.net), gross = sum(h, x => x.price ? x.kg * x.price : sum(x.lines || [], l => l.amount));
@@ -1424,7 +1521,8 @@ function gunOzet() {
 /* ⓘ açıklama düğmesi: açıklamalar hep görünmez, basınca açılır. Açık/kapalı sadece bu oturumda hatırlanır, hiçbir kayda girmez.
    Sayfa yeniden çizilmeden açılıp kapanır; formda yazılanlar kaybolmaz. */
 const infoOn = (k, def) => ui.info.has(k) || (def && !ui.info.has('-' + k));
-const ib = (k, def) => `<button type="button" data-info="${k}" aria-label="Açıklama" aria-expanded="${infoOn(k, def)}" style="display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;margin:-4px 0 -4px 4px;padding:0;border:0;background:none;cursor:pointer;vertical-align:middle"><span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;border:1.5px solid currentColor;color:var(--mut);font:italic 700 13px Georgia,serif">i</span></button>`;
+const IAD = {hasat: 'Yeni hasat', kasa: 'Giden kasa', fatura: 'Faturalar', ana: 'Hesap', 'h-masraf': 'Masraflar', 'h-tahsilat': 'Tahsilat', 'h-sezon': 'Sezonlar', 'h-ayri': 'Diğer alıcı'};
+const ib = (k, def) => `<button type="button" data-info="${k}" aria-label="${IAD[k] || ''} açıklaması" aria-expanded="${infoOn(k, def)}" style="display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;margin:-12px -8px -12px -2px;padding:0;border:0;background:none;cursor:pointer;vertical-align:middle"><span style="display:inline-flex;align-items:center;justify-content:center;width:22px;height:22px;border-radius:50%;border:1.5px solid currentColor;color:var(--mut);font:italic 700 13px Georgia,serif">i</span></button>`;
 const ix = (k, def) => ` data-infobox="${k}"${infoOn(k, def) ? '' : ' hidden'}`;
 document.addEventListener('click', e => {
   const b = e.target.closest && e.target.closest('[data-info]'); if (!b) return;
@@ -1436,48 +1534,99 @@ document.addEventListener('click', e => {
 });
 const hero = (t, p, k) => `<section class="hero"><div><p class="kick">${esc(season().name)}</p><h2>${t}${k ? ib(k) : ''}</h2><p${k ? ix(k) : ''}>${p}</p></div></section>`;
 const stat = (label, val, on, small) => `<div class="stat${on ? ' on' : ''}"><span>${label}</span><b>${val}</b>${small ? `<small>${small}</small>` : ''}</div>`;
-const btns = (label, editing) => `<div class="btns">${editing ? '<button type="button" class="sec" data-act="cancel">Vazgeç</button>' : ''}<button class="pri">${label}</button>${editing ? '<button type="button" class="sec del" data-act="delete">Sil</button>' : ''}</div><p class="err" id="err"></p>`;
+const btns = (label, editing) => `<div class="btns">${editing ? '<button type="button" class="sec" data-act="cancel">Vazgeç</button>' : ''}<button class="pri">${label}</button>${editing ? '<button type="button" class="sec del" data-act="delete">Sil</button>' : ''}</div><p class="err" id="err" role="alert"></p>`;
+/* Uzun listeler ay ay gruplanır, ilk 30 kayıt gösterilir. Yalnızca görünüm; ay toplamları listenin tamamından hesaplanır. */
+function aylikListe(k, list, satir, oz) {
+  const n = ui.say[k] || 30, A = x => String(x.date || '').slice(0, 7), ay = new Map(); let son = null;
+  list.forEach(x => ay.has(A(x)) ? ay.get(A(x)).push(x) : ay.set(A(x), [x]));
+  return `<ul class="list">${list.slice(0, n).map(x => { const a = A(x), bas = a === son ? '' : `<li class="ay"><b>${a ? MONTHS_L[Number(a.slice(5)) - 1] + ' ' + a.slice(0, 4) : 'Tarihsiz'}</b><span>${oz(ay.get(a))}</span></li>`; son = a; return bas + satir(x); }).join('')}</ul>${list.length > n ? `<button type="button" class="sec genis" data-daha="${k}">Daha fazla göster · ${list.length - n} kayıt daha</button>` : ''}`;
+}
+/* ---------- Sezonun gidişi: haftalık kilo. Sadece gösterilir, hiçbir kayda yazılmaz ---------- */
+function haftalar(h) {
+  const pzt = s => { const d = pd(s); d.setDate(d.getDate() - (d.getDay() + 6) % 7); return d; }, iso = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const m = new Map(); h.filter(x => x.date && x.date <= today()).forEach(x => { const k = iso(pzt(x.date)), y = m.get(k) || {kg: 0, net: 0}; y.kg += Number(x.kg) || 0; y.net += Number(x.net) || 0; m.set(k, y); });
+  if (m.size < 3) return [];
+  const ks = [...m.keys()].sort(), out = [], son = pd(ks[ks.length - 1]);
+  for (let i = 11; i >= 0; i--) { const d = new Date(son); d.setDate(d.getDate() - 7 * i); const k = iso(d); if (k < ks[0]) continue; const e = new Date(d); e.setDate(e.getDate() + 6); out.push({k, ad: `${d.getDate()} ${MONTHS[d.getMonth()]} – ${e.getDate()} ${MONTHS[e.getMonth()]}`, ...(m.get(k) || {kg: 0, net: 0})}); }
+  return out;
+}
+/* Önceki sezonla aynı güne kadar kıyas: iki sezon da kendi ilk hasadından sayılır */
+function gecenSezon(h) {
+  const n = S.seasons.findIndex(s => s.id === S.active), hs = s => S.harvests.filter(x => x.season === s.id && x.date), ilk = l => l.reduce((m, x) => x.date < m ? x.date : m, l[0].date);
+  const o = S.seasons.slice(0, n).reverse().find(s => hs(s).length), l = h.filter(x => x.date); if (!o || !l.length) return '';
+  const bit = season().closed ? l.reduce((m, x) => x.date > m ? x.date : m, l[0].date) : today(), g = days(bit, ilk(l)); if (g < 7) return '';
+  const e = hs(o), f = ilk(e), kg = sum(e.filter(x => days(x.date, f) <= g), x => x.kg), bu = sum(l, x => x.kg); if (!(kg > 0)) return '';
+  const y = Math.round((bu / kg - 1) * 100);
+  return `${esc(o.name)} sezonunda ilk ${g + 1} günde ${num(kg, 0)} kg vardı; bu sezon ${bu >= kg * 2 ? num(bu / kg, 1) + ' katı' : y === 0 ? 'aynı düzeyde' : `%${num(Math.abs(y), 0)} ${y > 0 ? 'ileride' : 'geride'}`}.`;
+}
+const haftaYaz = x => `<b>${num(x.kg, 0)} kg</b> · ${TL(x.net, 0)} <span>${x.ad}${days(today(), x.k) < 7 ? ' · bu hafta' : ''}</span>`;
+function gidisCard(t) {
+  const w = haftalar(t.h); if (!w.length) return '';
+  const ust = Math.max(...w.map(x => x.kg)) || 1, g = gecenSezon(t.h);
+  return `<section class="card gidis"><div class="hd"><h3>Haftalık hasat</h3><span>${w.length === 12 ? 'son 12 hafta' : w.length + ' hafta'}</span></div><p class="oku" id="hf-oku" aria-live="polite">${haftaYaz(w[w.length - 1])}</p>
+  <div class="cubuk" role="group" aria-label="Haftalık hasat grafiği">${w.map((x, i) => `<button type="button" data-hafta="${i}" aria-pressed="${i === w.length - 1}" aria-label="${x.ad}: ${num(x.kg, 0)} kg, ${TL(x.net, 0)}" title="${x.ad} · ${num(x.kg, 0)} kg"><i style="height:${(x.kg / ust * 100).toFixed(1)}%"></i></button>`).join('')}</div>
+  ${g ? `<p class="sub">${g}</p>` : ''}</section>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest && e.target.closest('[data-hafta]'); if (!b) return;
+  const x = haftalar(inS(S.harvests))[Number(b.dataset.hafta)]; if (!x) return;
+  document.querySelectorAll('[data-hafta]').forEach(y => y.setAttribute('aria-pressed', String(y === b))); $('#hf-oku').innerHTML = haftaYaz(x);
+});
 
+/* Kaydetme başarısız olup yeniden denenirse aynı kayıt ikinci kez eklenmez: ilk denemenin kimliği kullanılır */
+function yeniEkle(t, arr, x) {
+  const i = ui.deneme[t] ? arr.findIndex(y => y.id === ui.deneme[t]) : -1;
+  if (i >= 0) { x.id = arr[i].id; arr.splice(i, 1); }
+  ui.deneme[t] = x.id; arr.push(x);
+}
 /* ---------- Hasat ---------- */
 function vHasat() {
   const t = totals(), ed = ui.edit && ui.edit.t === 'h' ? S.harvests.find(x => x.id === ui.edit.id) : null;
   const invLinked = ed && !!(ed.invoiceNo || invOf(ed.id) || (ed.lines || []).length);
   const list = [...t.h].sort(byDate);
-  let run = t.net;
-  const rows = list.map(x => { const r = run; run -= x.net; return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, 0)} kg × ${x.price ? TL(x.price, 0) : (x.lines ? x.lines.length + ' kalem' : 'fiyatsız')}</b><span>${x.kime ? esc(x.kime) + ' · ' : ''}${x.kasa ? num(x.kasa, 0) + ' kasa · ' : ''}Toplam ${TL(r)} ${invOf(x.id) ? '<span class="tag">Fatura ✓</span>' : ''}</span></div><div class="lv">${TL(x.net)}</div></button></li>`; }).join('');
+  /* Sezon başından o güne kadarki toplam, kayda dokununca açılan ayrıntıda yazar */
+  const bagli = claimedIds(), rows = list.length ? aylikListe('h', list, x => { const alt = [x.kime && norm(x.kime) !== norm(HALCI()) ? esc(x.kime) : '', x.kasa ? num(x.kasa, 0) + ' kasa' : '', bagli.has(x.id) ? '<span class="tag">Fatura ✓</span>' : ''].filter(Boolean).join(' · ');
+    return `<li><button class="it" data-detail="${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${num(x.kg, Number(x.kg) % 1 ? 1 : 0)} kg${x.price ? ' × ' + TL(x.price, x.price % 1 ? 2 : 0) : x.lines ? ' · ' + x.lines.length + ' kalem' : ''}</b><span>${alt || (x.price || x.lines ? '' : 'Fiyat girilmedi')}</span></div><div class="lv">${x.price || Number(x.net) ? TL(x.net) : '—'}</div></button></li>`; }, l => `${num(sum(l, x => x.kg), 0)} kg · ${TL(sum(l, x => x.net), 0)}`) : '';
   const lastPrice = list.find(x => x.price)?.price;
   const k = KES();
-  return ro() + ornekBanner() + dueBanner() + soruCard() + chkBanner() + bkBanner() + hero(selam(), gunOzet()) +
-  `<div class="stats">${stat('Toplam hasat', KG(t.kg), true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>
-  <button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
+  const bos = !t.h.length && !t.e.length && !t.p.length, bk = bkBanner(), acil = bk.includes('id="yedek"') && !bk.includes('style="background:var(--g2)'), kgN = r2(t.kg), kar = r2(t.net - t.exp);
+  const diger = [ed ? ed.area : (list.find(x => x.area)?.area || AREA()), ed ? ed.kime : (ST().halci ? HALCI() : ''), (d => d ? plain(d) + ' dönüm' : '')(ed ? ed.donum : (list.find(x => x.donum)?.donum || DON()))].filter(Boolean).map(esc).join(' · ');
+  return `<div class="ana">${ro()}${ornekBanner()}${hero(selam(), bos ? 'İlk kilonu yazınca sezonun burada toplanmaya başlar.' : gunOzet())}` +
+  `${bos ? '' : `<div class="stats">${stat('Toplam hasat', num(kgN, kgN % 1 ? 1 : 0) + ' kg', true, t.h.length + ' hasat günü')}${stat('Net satış', TL(t.net), false, 'Kesintiler düşülmüş')}</div>`}
+  ${ed ? '' : `<div class="hizli"><button type="button" class="pri" data-git="h-kg">+ ${t.h.length ? 'Hasat ekle' : 'İlk hasadını gir'}</button><button type="button" class="sec" data-git="s-kasa">+ Kasa</button></div>`}</div>
+  ${soruCard()}${dueBanner()}${chkBanner()}${acil ? bk : ''}
+  ${gidisCard(t)}
+  ${bos ? '' : `<button class="toggle" data-act="more" aria-expanded="${ui.more}">Diğer özetler <i>${ui.more ? '−' : '+'}</i></button>
   <div class="mini${ui.more ? '' : ' hid'}">
     <div><span>Ortalama fiyat</span><b>${t.priced ? TL(t.pricedGross / t.priced) + '/kg' : '—'}</b>${t.waitKg ? `<small style="display:block;color:var(--mut);font-size:12px">${num(t.waitKg, 0)} kg fiyat bekliyor</small>` : ''}</div>
     <div><span>Kesinti (%${num(k, 1)})</span><b>${TL(t.cut, 0)}</b></div>
-    <div><span>Hasat günü</span><b>${t.h.length} gün</b></div>
+    <div><span>Satıştan masraf çıkınca</span><b${kar < 0 ? ' style="color:var(--red)"' : ''}>${TL(kar, 0)}</b></div>
+    <div><span>1 kg'ın masrafı</span><b>${t.kg > 0 && t.exp > 0 ? TL(t.exp / t.kg) : '—'}</b></div>
     <div><span>Halciden alınan</span><b>${TL(t.received, 0)}</b></div>
     <div><span>Kalan alacak</span><b>${TL(t.owed, 0)}</b></div>
     <div><span>Toplam masraf</span><b>${TL(t.exp, 0)}</b></div>
     ${DON() ? `<div><span>Dönüm başına hasat</span><b>${num(t.kg / DON(), 1)} kg</b></div>
     <div><span>Dönüm başına net satış</span><b>${TL(t.net / DON(), 0)}</b></div>` : ''}
-  </div>
-  ${shipCard()}
+  </div>`}
   <form class="card" id="fh" novalidate>
     <h3>${ed ? 'Hasadı düzenle' : 'Yeni hasat'}${ib('hasat', !S.harvests.length)}</h3><p class="sub"${ix('hasat', !S.harvests.length)}>Miktarı ve fiyatı girin, kesinti düşülmüş net tutar kendiliğinden hesaplanır. Halci faturası gelince hasat faturadaki rakamlarla güncellenir.</p>
     <label for="h-date">Hasat tarihi</label><input type="date" id="h-date" value="${esc(ed ? ed.date : today())}">
     <div class="row2"><div><label for="h-kg">Hasat miktarı (kg)</label><input id="h-kg" inputmode="decimal" placeholder="Örn. 125,5" value="${ed ? esc(plain(ed.kg)) : ''}"${invLinked ? ' disabled' : ''}></div>
     <div><label for="h-price">Satış fiyatı (TL/kg)</label><input id="h-price" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(ed ? (ed.price ? plain(ed.price) : '') : (lastPrice ? num(lastPrice, lastPrice % 1 ? 2 : 0) : ''))}"${invLinked ? ' disabled' : ''}></div></div>
     ${invLinked ? '<p class="sub" role="note">Bu hasat faturaya bağlı. Kg ve fiyat, faturadaki brüt/net tutarların tutarlı kalması için düzenlenemez. Tarih ve diğer alanları değiştirebilirsiniz.</p>' : ''}
+    <label for="h-kasa">Kasa</label><input id="h-kasa" inputmode="numeric" placeholder="İsteğe bağlı" value="${esc(ed && ed.kasa ? ed.kasa : '')}">
+    <details class="diger"${ed ? ' open' : ''}><summary>Diğer bilgiler${diger ? `<small>${diger}</small>` : ''}</summary>
     <div class="row2"><div><label for="h-area">Sera / bölüm</label><input id="h-area" list="areas" placeholder="Örn. 1. sera" value="${esc(ed ? ed.area || '' : (list.find(x => x.area)?.area || AREA()))}"></div>
     <div><label for="h-kime">Kime gitti</label><input id="h-kime" list="kimeler" placeholder="${esc(ST().halci ? 'Örn. ' + HALCI() : 'Halci / alıcı')}" value="${esc(ed ? ed.kime || '' : (ST().halci ? HALCI() : list.find(x => x.kime)?.kime || ''))}"></div></div>
-    <datalist id="kimeler">${[...new Set([...S.harvests.map(x => x.kime), ST().halci ? HALCI() : '', AYRI()].filter(Boolean))].map(a => `<option value="${esc(a)}">`).join('')}</datalist><datalist id="areas">${[...new Set(S.harvests.map(x => x.area).filter(Boolean))].map(a => `<option value="${esc(a)}">`).join('')}</datalist>
-    <div class="row2"><div><label for="h-donum">Dönüm</label><input id="h-donum" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(plain(ed ? ed.donum : (list.find(x => x.donum)?.donum || DON() || null)))}"></div>
-    <div><label for="h-kasa">Kasa</label><input id="h-kasa" inputmode="numeric" placeholder="İsteğe bağlı" value="${esc(ed && ed.kasa ? ed.kasa : '')}"></div></div>
+    <datalist id="kimeler">${[...new Set([...S.harvests.map(x => x.kime), ST().halci ? HALCI() : ''].filter(a => a && norm(a) !== norm(AYRI())))].map(a => `<option value="${esc(a)}">`).join('')}</datalist><datalist id="areas">${[...new Set(S.harvests.map(x => x.area).filter(Boolean))].map(a => `<option value="${esc(a)}">`).join('')}</datalist>
+    <label for="h-donum">Dönüm</label><input id="h-donum" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(plain(ed ? ed.donum : (list.find(x => x.donum)?.donum || DON() || null)))}"></details>
     <label>Tutar (net TL)</label><div class="calc" id="h-net" aria-live="polite">—</div>
     ${btns(ed ? 'Güncelle' : 'Hasadı kaydet', ed)}
   </form>
-  ${invCard()}
+  ${shipCard()}
+  ${invCard()}${acil ? '' : bk}
   <section class="card"><div class="hd"><h3>Hasat kayıtları</h3><span>${t.h.length} kayıt</span></div>
-  ${rows ? `<ul class="list">${rows}</ul>` : '<p class="empty">Bu sezonda henüz hasat yok.</p>'}</section>`;
+  ${rows || '<p class="empty">Bu sezonda henüz hasat yok.</p>'}</section>`;
 }
 /* Kasa başına kg herkesin kendi kayıtlarından çıkar (10 kg, 20 kg, 30 kg kasa fark etmez): kasası bilinen hasatların kilosu / kasası.
    Açık sezonda henüz yoksa önceki sezonlara bakılır. */
@@ -1518,10 +1667,10 @@ function tahminFiyatDlg() {
     const ok = () => {
       const fr = d.querySelector('#tf-fiyat').value.trim(), kr = d.querySelector('#tf-kg').value.trim(), f = parse(fr), k = parse(kr);
       if ((fr && !(f > 0)) || (kr && !(k > 0))) { d.querySelector('#tf-err').textContent = 'Geçerli bir sayı yazın ya da kutuyu boş bırakın.'; return; }
-      put(TF_KEY, fr ? f : 0); put(TK_KEY, kr ? k : 0); d.remove(); render();
+      put(TF_KEY, fr ? f : 0); put(TK_KEY, kr ? k : 0); d.remove(); keepRender();
     };
     d.querySelector('#tf-ok').onclick = ok;
-    d.querySelector('#tf-sil').onclick = () => { put(TF_KEY, 0); put(TK_KEY, 0); d.remove(); render(); };
+    d.querySelector('#tf-sil').onclick = () => { put(TF_KEY, 0); put(TK_KEY, 0); d.remove(); keepRender(); };
     d.querySelectorAll('input').forEach(x => x.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); ok(); } });
     d.querySelector('#tf-fiyat').focus();
   });
@@ -1540,7 +1689,7 @@ function shipCard() {
   <div><label for="s-note">Not</label><input id="s-note" placeholder="İsteğe bağlı"></div></div>
   <div class="btns"><button class="pri" type="submit" style="flex:1">Kasayı kaydet</button></div>
   ${done.length ? `<p class="sub" style="margin-top:12px;color:var(--mut)">Faturası gelenler</p><ul class="list">${done.map(s => { const h = s.to === 'ana' ? S.harvests.find(x => invOf(x.id) && invOf(x.id).no === s.no) : null;
-    return `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span>Fatura ${esc(s.no)} ✓${h && h.kasa ? ' · ' + num(h.kg, 0) + ' kg · ' + num(h.kg / h.kasa, 1) + ' kg/kasa' : ''}</span></div><button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shipun="${s.id}">Bu fatura<br>değil</button></li>`; }).join('')}</ul>` : ''}
+    return `<li>${dtile(s.date)}<div class="lm"><b>${num(s.kasa, 0)} kasa · ${esc(TO[s.to] || s.to)}</b><span>Fatura ${esc(s.no)} ✓${h && h.kasa ? ' · ' + num(h.kg, 0) + ' kg · ' + num(h.kg / h.kasa, 1) + ' kg/kasa' : ''}</span></div><button type="button" class="sec" style="min-height:44px;font-size:13px;padding:0 10px" data-shipun="${esc(s.id)}">Bu fatura<br>değil</button></li>`; }).join('')}</ul>` : ''}
   </form>`;
 }
 function unShip(id) {
@@ -1561,13 +1710,14 @@ function unShip(id) {
 }
 function submitS() {
   const date = $('#s-date').value, k = parse($('#s-kasa').value);
-  if (!date) return toast('Tarih seçin');
-  if (!Number.isSafeInteger(k) || k < 1) return toast('Kasa sayısını pozitif bir tam sayı olarak girin');
+  if (!date) return uyar('Tarih seçin', 's-date');
+  if (!Number.isSafeInteger(k) || k < 1) return uyar('Kasa sayısını pozitif bir tam sayı olarak girin', 's-kasa');
   if (closedNo()) return toast('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
-  const to = $('#s-to').value; SH().push({id: uid(), season: S.active, date, kasa: k, to, toName: to === 'ayri' ? AYRI() || null : HALCI() || null, toVkn: to === 'ayri' ? VKN('ayriVkn') || null : VKN('halciVkn') || null, skip: to === 'ayri' ? activeAyri().filter(i => i.date >= date).map(i => i.no) : [], note: $('#s-note').value.trim() || null, no: null, created: stamp()});
+  const to = $('#s-to').value; yeniEkle('s', SH(), {id: uid(), season: S.active, date, kasa: k, to, toName: to === 'ayri' ? AYRI() || null : HALCI() || null, toVkn: to === 'ayri' ? VKN('ayriVkn') || null : VKN('halciVkn') || null, skip: [], note: $('#s-note').value.trim() || null, no: null, created: stamp()});
   const inv = autoShip(SH()[SH().length - 1]);
   if (!save(inv ? 'Giden kasa kaydedildi ve faturaya bağlandı' : 'Giden kasa kaydedildi')) return;
-  render(); toast(num(k, 0) + ' kasa kaydedildi · ' + (inv ? inv.no + ' faturasına bağlandı' : 'fatura bekleniyor'));
+  ui.deneme = {}; const fs = $('#fs'); if (fs && fs.reset) fs.reset();
+  keepRender(); toast(num(k, 0) + ' kasa kaydedildi · ' + (inv ? inv.no + ' faturasına bağlandı' : 'fatura bekleniyor'));
 }
 function keepHarvestNet(h, kg, price) {
   if (!h || h.net == null) return false;
@@ -1591,16 +1741,17 @@ function calcH() {
 }
 function submitH(ayri) {
   const date = $('#h-date').value, kg = parse($('#h-kg').value), pr = parse($('#h-price').value);
-  if (!date) return fail('Tarih seçin.');
-  if (!(kg > 0)) return fail('Hasat miktarını girin.');
+  if (!date) return fail('Tarih seçin.', 'h-date');
+  if (!(kg > 0)) return fail('Hasat miktarını girin.', 'h-kg');
   const area = $('#h-area').value.trim() || null, kime = $('#h-kime').value.trim() || null, dn = parse($('#h-donum').value), ks = parse($('#h-kasa').value), donum = dn > 0 ? dn : null, kasa = ks > 0 ? ks : null;
   const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - KES() / 100)) : 0;
-  if ($('#h-price').value.trim() && !(pr > 0)) return fail('Geçerli bir satış fiyatı girin veya boş bırakın.');
-  if ($('#h-kasa').value.trim() && (!Number.isSafeInteger(ks) || ks < 1)) return fail('Kasa sayısını pozitif bir tam sayı olarak girin veya boş bırakın.');
-  if ($('#h-donum').value.trim() && !(dn > 0)) return fail('Geçerli bir dönüm değeri girin veya boş bırakın.');
-  if (!Number.isFinite(net)) return fail('Hasat miktarını ve satış fiyatını kontrol edin.');
+  if ($('#h-price').value.trim() && !(pr > 0)) return fail('Geçerli bir satış fiyatı girin veya boş bırakın.', 'h-price');
+  if ($('#h-kasa').value.trim() && (!Number.isSafeInteger(ks) || ks < 1)) return fail('Kasa sayısını pozitif bir tam sayı olarak girin veya boş bırakın.', 'h-kasa');
+  if ($('#h-donum').value.trim() && !(dn > 0)) return fail('Geçerli bir dönüm değeri girin veya boş bırakın.', 'h-donum');
+  if (!Number.isFinite(net)) return fail('Hasat miktarını ve satış fiyatını kontrol edin.', 'h-kg');
   const gone = () => { ui.edit = null; render(); toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); };
   if (ui.edit && !S.harvests.some(x => x.id === ui.edit.id)) return gone();
+  if (bayat()) return;
   if (!ui.edit && closedNo()) return fail('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   if (ui.edit) { const x = S.harvests.find(x => x.id === ui.edit.id), linked = !!(x.invoiceNo || invOf(x.id) || (x.lines || []).length);
     if (linked && (Number(x.kg) !== kg || (Number(x.price) || null) !== price)) return fail('Bu hasat faturaya bağlı. Kg ve fiyat değiştirilemez. Diğer alanları düzenleyebilirsiniz.');
@@ -1622,7 +1773,7 @@ function submitH(ayri) {
     });
     return;
   }
-  else S.harvests.push({id: uid(), season: S.active, date, kg, price, net, area, kime, donum, kasa, created: stamp(), updated: stamp()});
+  else yeniEkle('h', S.harvests, {id: uid(), season: S.active, date, kg, price, net, area, kime, donum, kasa, created: stamp(), updated: stamp()});
   done(ui.edit ? 'Hasat güncellendi' : 'Hasat kaydedildi');
 }
 
@@ -1649,17 +1800,18 @@ function vMasraf() {
     ${btns(ed ? 'Güncelle' : 'Masrafı kaydet', ed)}
   </form>
   <section class="card"><div class="hd"><h3>Masraf kayıtları</h3><span>${shown.length} kayıt · ${TL(sum(shown, x => x.amount), 0)}</span></div>
-  <div class="chips">${['Tümü', ...sorted.map(x => x[0])].map(c => `<button data-cat="${esc(c)}" class="${ui.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>
+  <div class="chips">${['Tümü', ...sorted.map(x => x[0])].map(c => `<button data-cat="${esc(c)}" aria-pressed="${ui.cat === c}" class="${ui.cat === c ? 'on' : ''}">${esc(c)}</button>`).join('')}</div>
   ${shown.length ? `<ul class="list">${shown.map(x => `<li><button class="it" data-edit="e:${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${esc(x.desc || x.cat)}</b><span>${esc(x.cat)}${x.qty ? ' · ' + esc(x.qty) + ' ' + esc(x.unit) : ''}</span></div><div class="lv">${TL(x.amount, 0)}</div></button></li>`).join('')}</ul>` : '<p class="empty">Bu kategoride kayıt yok.</p>'}</section>`;
 }
 function submitE() {
   const amount = parse($('#e-amount').value), desc = $('#e-desc').value.trim();
-  if (!(amount > 0)) return fail('Tutarı girin.');
+  if (!(amount > 0)) return fail('Tutarı girin.', 'e-amount');
   const v = {date: $('#e-date').value || null, cat: $('#e-cat').value, desc, qty: $('#e-qty').value.trim(), unit: $('#e-unit').value.trim(), amount, updated: stamp()};
   if (ui.edit && !S.expenses.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
+  if (bayat()) return;
   if (!ui.edit && closedNo()) return fail('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   if (ui.edit) Object.assign(S.expenses.find(x => x.id === ui.edit.id), v);
-  else S.expenses.push({id: uid(), season: S.active, created: stamp(), ...v});
+  else yeniEkle('e', S.expenses, {id: uid(), season: S.active, created: stamp(), ...v});
   done(ui.edit ? 'Masraf güncellendi' : 'Masraf kaydedildi');
 }
 
@@ -1679,7 +1831,7 @@ function vTahsilat() {
   ${dueCard()}${anaCard()}
   <form class="card" id="fp" novalidate>
     <h3>${ed ? 'Tahsilatı düzenle' : 'Yeni tahsilat'}</h3>
-    <label>Ödeme türü</label><div class="seg" role="group"><button type="button" data-ptype="cheque" class="${type === 'cheque' ? 'on' : ''}">Çek</button><button type="button" data-ptype="cash" class="${type === 'cash' ? 'on' : ''}">Nakit / havale</button></div>
+    <label>Ödeme türü</label><div class="seg" role="group"><button type="button" data-ptype="cheque" aria-pressed="${type === 'cheque'}" class="${type === 'cheque' ? 'on' : ''}">Çek</button><button type="button" data-ptype="cash" aria-pressed="${type === 'cash'}" class="${type === 'cash' ? 'on' : ''}">Nakit / havale</button></div>
     <div class="row2"><div><label for="p-date">Alınma tarihi</label><input type="date" id="p-date" value="${esc(ed ? ed.date : today())}"></div>
     <div><label for="p-amount">Tutar (TL)</label><input id="p-amount" inputmode="decimal" placeholder="Örn. 50.000" value="${ed ? esc(plain(ed.amount)) : ''}"></div></div>
     <label for="p-party">Halci / firma</label><input id="p-party" list="parties" placeholder="Örn. ${esc(HALCI())}" value="${esc(ed ? ed.party : (parties[0] || (ST().halci ? HALCI() : '')))}"><datalist id="parties">${parties.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
@@ -1692,20 +1844,21 @@ function vTahsilat() {
     ${btns(ed ? 'Güncelle' : 'Tahsilatı kaydet', ed)}
   </form>
   <section class="card"><div class="hd"><h3>Alınanlar</h3><span>${t.p.length} kayıt</span></div>
-  ${list.length ? `<ul class="list">${list.map(x => `<li><button class="it" data-edit="p:${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${esc(x.party || HALCI())}</b><span>${ptag(x)}${x.type === 'cheque' && x.due ? ' vade ' + fd(x.due) : ''}${x.note ? ' · ' + esc(x.note) : ''}</span></div><div class="lv">${TL(x.amount, 0)}</div></button>${x.type === 'cheque' && x.status === 'pending' ? `<button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil</button>` : ''}</li>`).join('')}</ul>` : '<p class="empty">Henüz tahsilat yok.</p>'}</section>`;
+  ${list.length ? aylikListe('p', list, x => `<li><button class="it" data-edit="p:${esc(x.id)}">${dtile(x.date)}<div class="lm"><b>${esc(x.party || HALCI())}</b><span>${ptag(x)}${x.type === 'cheque' && x.due ? ' vade ' + fd(x.due) : ''}${x.note ? ' · ' + esc(x.note) : ''}</span></div><div class="lv">${TL(x.amount, 0)}</div></button>${x.type === 'cheque' && x.status === 'pending' ? `<button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil</button>` : ''}</li>`, l => TL(sum(l.filter(x => x.status !== 'bounced'), x => x.amount), 0)) : '<p class="empty">Henüz tahsilat yok.</p>'}</section>`;
 }
 function submitP() {
   const amount = parse($('#p-amount').value), type = $('[data-ptype].on').dataset.ptype;
-  if (!(amount > 0)) return fail('Tutarı girin.');
-  if (!$('#p-date').value) return fail('Tarih seçin.');
+  if (!(amount > 0)) return fail('Tutarı girin.', 'p-amount');
+  if (!$('#p-date').value) return fail('Tarih seçin.', 'p-date');
   const status = type === 'cash' ? 'not_applicable' : $('#p-status').value;
   const v = {date: $('#p-date').value, type, party: $('#p-party').value.trim(), amount, due: type === 'cheque' ? $('#p-due').value || null : null, status,
     no: $('#p-no').value.trim(), bank: $('#p-bank').value.trim(), note: $('#p-note').value.trim(), updated: stamp()};
   if (ui.edit && !S.payments.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
+  if (bayat()) return;
   if (!ui.edit && closedNo()) return fail('Kaydedilmedi. Güncel sezona dönüp yeniden girin.');
   if (ui.edit) { const x = S.payments.find(x => x.id === ui.edit.id); /* Tahsil tarihi durumla birlikte güncellenir: beklemeye ya da karşılıksıza alınan çekte silinir */
     v.collectedOn = status === 'collected' ? (x.status === 'collected' && x.collectedOn ? x.collectedOn : today()) : status === 'not_applicable' ? v.date : null; Object.assign(x, v); }
-  else S.payments.push({id: uid(), season: S.active, created: stamp(), collectedOn: status === 'collected' || status === 'not_applicable' ? v.date : null, ...v});
+  else yeniEkle('p', S.payments, {id: uid(), season: S.active, created: stamp(), collectedOn: status === 'collected' || status === 'not_applicable' ? v.date : null, ...v});
   done(ui.edit ? 'Tahsilat güncellendi' : 'Tahsilat kaydedildi');
 }
 
@@ -1788,10 +1941,11 @@ const otherSeason = x => x.season && x.season !== S.active ? ' · ' + esc((S.sea
 function dueCard() {
   const w = waiting(); if (!w.length) return '';
   return `<section class="card"><div class="hd"><h3>Çek vadeleri</h3><span>${w.length} bekleyen · ${TL(sum(w, x => x.amount), 0)}</span></div><ul class="list">${w.map(x => { const d = dueText(x);
-    return `<li><div class="lm"><b>${TL(x.amount, 0)} · vade ${fd(x.due)}</b><span><span style="color:${d.c};font-weight:700">${d.t}</span>${[x.party, x.bank, x.no && 'no ' + x.no].filter(Boolean).map(v => ' · ' + esc(v)).join('')}${otherSeason(x)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil edildi</button></li>`; }).join('')}</ul></section>`;
+    return `<li><div class="lm"><b class="tut">${TL(x.amount, 0)}</b><span><span style="color:${d.c};font-weight:700">${d.t}</span>${x.due ? ' · ' + fd(x.due) : ''}<br>${[x.party, x.bank, x.no && 'no ' + x.no].filter(Boolean).map(esc).join(' · ')}${otherSeason(x)}</span></div><button class="sec" style="min-height:44px;font-size:14px" data-collect="${esc(x.id)}">Tahsil edildi</button></li>`; }).join('')}</ul></section>`;
 }
 function dueBanner() {
   const w = waiting().filter(x => x.due && dayDiff(x.due) <= 7); if (!w.length) return '';
+  if (w.length > 1) return `<a href="#tahsilat" class="alert cekler"><b>${w.length} çekin vadesi geldi ya da yaklaşıyor · ${TL(sum(w, x => x.amount), 0)}</b>${w.slice(0, 2).map(x => { const d = dueText(x); return `<span class="cs"><span>${TL(x.amount, 0)}${x.party ? ' · ' + esc(x.party) : ''}${otherSeason(x)}</span><span style="color:${dayDiff(x.due) <= 0 ? 'var(--red)' : 'inherit'};font-weight:700">${d.t}</span></span>`; }).join('')}<span class="cs">${w.length > 2 ? `ve ${w.length - 2} çek daha · ` : ''}Tahsilat sayfasını aç →</span></a>`;
   return w.map(x => { const d = dueText(x); return `<a href="#tahsilat" class="alert" style="display:block;text-decoration:none;color:inherit"><b>${TL(x.amount, 0)} çek · ${d.t}</b>Vade ${fd(x.due)} · ${esc(x.party || '')}${otherSeason(x)}. Tahsil ettiysen Tahsilat sayfasından işaretle.</a>`; }).join('');
 }
 
@@ -1874,7 +2028,7 @@ function usualDed(i, list) {
   return P;
 }
 const chkList = (list, kind) => list.map(i => ({i, p: checkInv(i, kind)})).filter(x => x.p.length);
-const SEEN = () => ST().chkSeen || (ST().chkSeen = []);
+const SEEN = () => Array.isArray(ST().chkSeen) ? ST().chkSeen : (ST().chkSeen = []);
 /* Eski sürümler uyarıyı yalnız fatura numarasıyla kapatırdı; o kayıtlar da geçerli sayılır. */
 const seenInv = i => SEEN().includes(invKey(i)) || SEEN().includes(i.no);
 const unseen = (list, kind) => chkList(list, kind).filter(x => !seenInv(x.i));
@@ -1901,7 +2055,9 @@ async function exportBackup() {
   if (db && !ready && !conflict && !pendingCloud) { toast('Bulut kayıtları henüz doğrulanmadı. Yükleme tamamlanınca yeniden deneyin.'); return; }
   const x = new Date();
   if (!await yedekVer(`sera-hasat-takip-yedek-${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`, fullBackup())) return;
-  ST().lastExport = today(); if (save('Telefona yedek alındı')) render();
+  const tamam = () => { ST().lastExport = today(); if (save('Telefona yedek alındı')) keepRender(); };
+  if (!indiBelirsiz) return tamam();
+  confirmDlg('Yedek dosyası indi mi?', 'İndirilenler klasörüne bak. Dosya oradaysa onayla; değilse "Vazgeç"e basıp yeniden dene.', 'Evet, indi', tamam);
 }
 /* ---------- Google Drive: her gün bir kopya "Sera Hasat Takip Yedekleri" klasörüne ---------- */
 const GD = 'Google Drive', GD_DIR = 'Sera Hasat Takip Yedekleri', FOLDER = 'application/vnd.google-apps.folder';
@@ -2016,7 +2172,7 @@ function tDetail(key) { const i = activeAyri().find(x => invKey(x) === key); if 
 function invDlg(i, kind) {
   const P = checkInv(i, kind);
   const lr = (a, b) => `<tr><td>${a}</td><td class="r">${b}</td></tr>`;
-  dialog(`<div class="card det"><h3>Fatura ${esc(i.no)}</h3><div class="inv" style="border:0"><p>${esc(i.seller)} · ${fd(i.date)}${i.time ? ' ' + esc(i.time.slice(0, 5)) : ''}</p><table>
+  dialog(`<div class="card det"><h3>Fatura ${esc(i.no)}</h3><div class="inv" style="border:0"><p>${esc(i.seller)} · ${fd(i.date)}${i.time ? ' ' + esc(String(i.time).slice(0, 5)) : ''}</p><table>
   ${(i.lines || []).map(l => lr(esc(l.item) + '<br><small>' + esc(num(Number(l.qty), 1)) + ' kg × ' + TL(Number(l.price)) + (l.kunye ? ' · künye ' + esc(l.kunye) : '') + '</small>', TL(Number(l.amount)))).join('')}
   ${lr('<b>Brüt</b>', '<b>' + TL(Number(i.gross)) + '</b>')}${(i.deductions || []).map(d => lr(esc(DED[d.reason] || d.reason) + (d.rate ? ' %' + esc(num(Number(d.rate), 0)) : ''), '−' + TL(Number(d.amount)))).join('')}
   ${lr('<b>Net (ödenecek)</b>', '<b>' + TL(Number(i.payable)) + '</b>')}</table>
@@ -2026,9 +2182,9 @@ function invDlg(i, kind) {
 const TP = () => S.tpay || (S.tpay = []);
 const TPT = {cash: 'Nakit', bank: 'Havale / EFT', cheque: 'Çek'};
 function tpayCard(tp) {
-  const l = [...tp].sort((a, b) => (b.date || '').localeCompare(a.date || '') || (b.created || '').localeCompare(a.created || ''));
+  const l = [...tp].sort((a, b) => byDate(a, b));
   return `<form class="card" id="ft" novalidate><div class="hd"><h3>${esc(AYRI() || 'Diğer alıcı')} ödemeleri</h3><span>${l.length} ödeme · ${TL(sum(l, x => Number(x.amount)), 0)}</span></div>
-  ${l.length ? `<ul class="list">${l.map(x => `<li>${dtile(x.date)}<div class="lm"><b>${TL(Number(x.amount))} · ${TPT[x.type] || x.type}</b><span>${[x.type === 'cheque' && x.due ? 'vade ' + fd(x.due) : '', x.note ? esc(x.note) : ''].filter(Boolean).join(' · ') || esc(AYRI())}</span></div><button type="button" class="sec" style="min-height:44px;font-size:14px" data-tpdel="${x.id}">Sil</button></li>`).join('')}</ul>` : '<p class="sub">Henüz ödeme girilmedi. Para aldıkça buraya yaz; kalan alacak kendiliğinden düşer.</p>'}
+  ${l.length ? `<ul class="list">${l.map(x => `<li>${dtile(x.date)}<div class="lm"><b>${TL(Number(x.amount))} · ${TPT[x.type] || esc(x.type)}</b><span>${[x.type === 'cheque' && x.due ? 'vade ' + fd(x.due) : '', x.note ? esc(x.note) : ''].filter(Boolean).join(' · ') || esc(AYRI())}</span></div><button type="button" class="sec" style="min-height:44px;font-size:14px" data-tpdel="${esc(x.id)}">Sil</button></li>`).join('')}</ul>` : '<p class="sub">Henüz ödeme girilmedi. Para aldıkça buraya yaz; kalan alacak kendiliğinden düşer.</p>'}
   <div class="row2"><div><label for="t-date">Alınan gün</label><input type="date" id="t-date" value="${today()}"></div>
   <div><label for="t-amt">Tutar (TL)</label><input id="t-amt" inputmode="decimal" placeholder="Örn. 10.000"></div></div>
   <div class="row2"><div><label for="t-type">Nasıl</label><select id="t-type"><option value="cash">Nakit</option><option value="bank">Havale / EFT</option><option value="cheque">Çek</option></select></div>
@@ -2038,25 +2194,28 @@ function tpayCard(tp) {
 }
 function submitT() {
   const date = $('#t-date').value, a = parse($('#t-amt').value), type = $('#t-type').value;
-  if (!date) return toast('Tarih seçin');
-  if (!(r2(a) > 0) || !Number.isFinite(r2(a))) return toast('En az 1 kuruş tutarında geçerli bir ödeme girin');
-  TP().push({id: uid(), date, amount: r2(a), type, due: type === 'cheque' ? ($('#t-due').value || null) : null, note: $('#t-note').value.trim() || null, party: AYRI() || null, partyVkn: VKN('ayriVkn') || null, created: stamp()});
+  if (!date) return uyar('Tarih seçin', 't-date');
+  if (!(r2(a) > 0) || !Number.isFinite(r2(a))) return uyar('En az 1 kuruş tutarında geçerli bir ödeme girin', 't-amt');
+  yeniEkle('t', TP(), {id: uid(), date, amount: r2(a), type, due: type === 'cheque' ? ($('#t-due').value || null) : null, note: $('#t-note').value.trim() || null, party: AYRI() || null, partyVkn: VKN('ayriVkn') || null, created: stamp()});
   if (!save('Ödeme kaydedildi')) return;
+  ui.deneme = {};
   render(); toast(TL(r2(a)) + ' ödeme kaydedildi');
 }
 function vAyri() {
   if (!AYRI()) return hero('Diğer alıcı', 'Hasat hesabına katmak istemediğin ikinci bir alıcı için ayrı sayfa.') + `<section class="card"><h3>Bu sayfa kapalı</h3><p class="sub">Malının bir kısmını başka bir yere (örneğin bir kooperatife) veriyorsan ve bunu hasat toplamlarına katmak istemiyorsan, Ayarlar'dan bu alıcının adını yaz. Faturaları ve aldığın paralar burada ayrı tutulur.</p><div class="btns"><button class="pri" data-act="ayarlar">Ayarları aç</button></div></section>`;
   const l = [...activeAyri()].sort((a, b) => (b.date + b.no).localeCompare(a.date + a.no));
-  const kg = sum(l, i => sum(i.lines, x => x.qty)), net = r2(sum(l, i => Number(i.payable))), tp = activeTpay(), got = r2(sum(tp, x => Number(x.amount))), left = r2(net - got);
+  const iade = i => norm(i.type).includes('IADE'), sat = l.filter(i => !iade(i)), iadeN = l.length - sat.length, kg = sum(sat, i => sum(i.lines, x => x.qty)), net = r2(sum(sat, i => Number(i.payable))), tp = activeTpay(), got = r2(sum(tp, x => Number(x.amount))), left = r2(net - got);
   const belirsiz = ayri.filter(i => !activeAyriInv(i)).length;
   return hero(esc(AYRI()), 'Bu alıcının faturaları ve ödemeleri, faturada nasıl yazıyorsa öyle. Hasat toplamlarına ve hesaplara girmez.', 'h-ayri') +
-  `<div class="stats">${stat('Toplam kazanılan (net)', TL(net), true, l.length + ' fatura · kesintiler düşülmüş')}${stat('Toplam miktar', KG(kg), false, 'Tüm satırlar')}
+  `<div class="stats">${stat('Toplam kazanılan (net)', TL(net), true, sat.length + ' fatura · kesintiler düşülmüş')}${stat('Toplam miktar', KG(kg), false, 'Tüm satırlar')}
   ${stat('Alınan para', TL(got), false, tp.length + ' ödeme')}${stat('Kalan alacak', TL(left), false, left < 0 ? 'Fazla ödeme alınmış' : 'Net − alınan para')}</div>
   ${belirsiz ? `<p class="note">${belirsiz} diğer alıcı faturası kimlik bilgisi bu hesaba uymadığı veya belirsiz olduğu için hesaba katılmadı; Excel ve yedekte saklanıyor.</p>` : ''}
+  ${TP().length > tp.length ? `<p class="note" style="color:var(--red)">${TP().length - tp.length} ödeme, alıcının adı ya da vergi numarası şimdiki ayara uymadığı için hesaba katılmadı. Kayıtlar duruyor; Ayarlar'daki alıcı adını kontrol et.</p>` : ''}
+  ${iadeN ? `<p class="note" style="color:var(--red)">${iadeN} iade faturası toplamlara katılmadı; alıcınla kontrol et.</p>` : ''}
   <p class="note" style="margin:0 2px 12px">${esc(AYRI())} faturaları ve ödemeleri ayrı tutulur; hasat tablosuna, ${esc(HALCI())} tahsilatına ve sezon toplamlarına eklenmez.</p>
   ${tpayCard(tp)}
   ${chkCard(l, 'ayri')}
-  <section class="card"><div class="hd"><h3>Faturalar</h3><span>${l.length} fatura</span></div>${l.length ? `<ul class="list">${l.map(i => `<li><button class="it" data-tinv="${esc(invKey(i))}">${dtile(i.date)}<div class="lm"><b>${esc(num(sum(i.lines, x => x.qty), 1))} kg${i.lines.length > 1 ? ' · ' + i.lines.length + ' satır' : i.lines.length ? ' × ' + TL(Number(i.lines[0].price), 0) : ''}</b><span>${esc([...new Set(i.lines.map(x => String(x.item || '').toLocaleLowerCase('tr-TR')))].join(', '))} · ${esc(i.no)}${checkInv(i, 'ayri').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div><div class="lv">${TL(Number(i.payable))}</div></button></li>`).join('')}</ul>` : `<p class="note">Henüz fatura yok. ${VKN('ayriVkn') ? 'Faturalar e-postaya geldikçe buraya kendiliğinden eklenir.' : 'Ayarlar\'a bu alıcının vergi numarasını yazarsan, uygulama Claude içinde açıldığında e-faturaları buraya kendiliğinden gelir.'}</p>`}</section>`;
+  <section class="card"><div class="hd"><h3>Faturalar</h3><span>${l.length} fatura</span></div>${l.length ? `<ul class="list">${l.map(i => `<li><button class="it" data-tinv="${esc(invKey(i))}">${dtile(i.date)}<div class="lm"><b>${esc(num(sum(i.lines, x => x.qty), 1))} kg${i.lines.length > 1 ? ' · ' + i.lines.length + ' satır' : i.lines.length ? ' × ' + TL(Number(i.lines[0].price), 0) : ''}</b><span>${esc([...new Set(i.lines.map(x => String(x.item || '').toLocaleLowerCase('tr-TR')))].join(', '))} · ${esc(i.no)}${iade(i) ? ' · <b style="color:var(--red)">iade, hesaba girmez</b>' : ''}${checkInv(i, 'ayri').length ? ' · <b style="color:var(--red)">kesinti farkı</b>' : ''}</span></div><div class="lv">${TL(Number(i.payable))}</div></button></li>`).join('')}</ul>` : `<p class="note">Henüz fatura yok. ${VKN('ayriVkn') ? 'Faturalar e-postaya geldikçe buraya kendiliğinden eklenir.' : 'Ayarlar\'a bu alıcının vergi numarasını yazarsan, uygulama Claude içinde açıldığında e-faturaları buraya kendiliğinden gelir.'}</p>`}</section>`;
 }
 
 /* ---------- Excel (.xlsx) dışa aktarma ---------- */
@@ -2081,6 +2240,8 @@ const D = s => ({date: s});
 function sheetXml(head, rows, widths) {
   const cell = (v, r, c) => { const ref = col(c) + r;
     if (v == null || v === '') return '';
+    if (typeof v === 'object' && !/^\d{4}-\d{2}-\d{2}/.test(String(v.date || ''))) { if (!v.date) return ''; v = String(v.date); }
+    if (typeof v === 'number' && !Number.isFinite(v)) return '';
     if (typeof v === 'object' && v.date) { const [y, m, d] = v.date.slice(0, 10).split('-').map(Number); return `<c r="${ref}" s="2"><v>${Math.round((Date.UTC(y, m - 1, d) - Date.UTC(1899, 11, 30)) / 864e5)}</v></c>`; }
     if (typeof v === 'number') return `<c r="${ref}" s="${Number.isInteger(v) ? 0 : 3}"><v>${v}</v></c>`;
     return `<c r="${ref}" t="inlineStr"${r === 1 ? ' s="1"' : ''}><is><t xml:space="preserve">${xe(v)}</t></is></c>`; };
@@ -2096,6 +2257,8 @@ function xlsx(sheets) {
   sheets.forEach((s, i) => f.push([`xl/worksheets/sheet${i + 1}.xml`, sheetXml(s.head, s.rows, s.widths)]));
   return zip(f);
 }
+/* Miktar serbest yazılır: "12,5" ve "1.000" sayı, "2 kova" yazı olarak geçer */
+const miktar = v => { const n = parse(v); return Number.isFinite(n) ? n : v || null; };
 const n2 = v => v == null || v === '' ? null : Number(v);
 function buildXlsx() {
   /* Excel bütün sezonları alır; her sayfanın sonunda "Sezon" sütunu var, hasattaki net toplam her sezonda sıfırdan başlar. */
@@ -2131,7 +2294,7 @@ function buildXlsx() {
     {name: sn('Alınan Çekler'), head: ['Alınma tarihi', 'Ödeme türü', 'Halci / firma', 'Tutar (TL)', 'Vade tarihi', 'Durum', 'Tahsil tarihi', 'Çek numarası', 'Banka', 'Açıklama', 'Sezon'], widths: [14, 22, 24, 16, 14, 18, 14, 18, 22, 34, 20],
       rows: [...t.p].sort((a, b) => bySeason(a, b, a.season, b.season) || (a.date || '').localeCompare(b.date || '')).map(x => [x.date ? D(x.date) : null, PT[x.type] || x.type, x.party, n2(x.amount), x.due ? D(x.due) : null, x.type === 'cash' ? 'Nakit' : PST[x.status] || x.status, x.collectedOn ? D(x.collectedOn) : null, x.no, x.bank, x.note, SZ(x.season)])},
     {name: sn('Masraf Kalemleri'), head: ['Tarih', 'Kategori', 'Açıklama', 'Miktar', 'Birim', 'Tutar (TL)', 'Üretim alanı', 'Kayıt kimliği', 'Sezon'], widths: [14, 22, 40, 16, 14, 16, 24, 38, 20],
-      rows: t.e.map(x => [x.date ? D(x.date) : null, x.cat, x.desc, n2(x.qty), x.unit, n2(x.amount), x.area, x.id, SZ(x.season)])},
+      rows: t.e.map(x => [x.date ? D(x.date) : null, x.cat, x.desc, miktar(x.qty), x.unit, n2(x.amount), x.area, x.id, SZ(x.season)])},
     {name: sn(HALCI() + ' Faturaları'), head: [...invHead, 'Not', 'Sezon'], widths: [...invW, 50, 20], rows: inv.map(urunOnly).filter(Boolean).flatMap(i => invRowsX([i]).map(r => [...r, SZ(invSeason(i))]))},
     {name: sn('Giden Kasa'), head: ['Götürülen gün', 'Kasa', 'Kime', 'Alıcı VKN', 'Fatura no', 'Not', 'Sezon'], widths: [14, 10, 24, 18, 22, 30, 20],
       rows: SH().slice().sort((a, b) => bySeason(a, b, a.season, b.season) || String(a.date || '').localeCompare(String(b.date || ''))).map(s => [s.date ? D(s.date) : null, n2(s.kasa), s.to === 'ana' ? (s.toName || HALCI()) : (s.toName || s.linkName || 'Belirsiz'), s.toVkn || s.linkVkn || 'Belirsiz', s.no || 'Fatura bekleniyor', s.note, SZ(s.season)])},
@@ -2146,10 +2309,11 @@ async function exportXlsx() {
     if (!ok) return false; return true;
   } catch (e) { toast('Excel dosyası hazırlanamadı veya indirilemedi'); return false; }
 }
-let dlNs;
+let dlNs, indiBelirsiz = false; /* bağlantıyla indirmede tarayıcı dosyanın kaydedildiğini bildirmez */
 async function dlGet() { if (dlNs === undefined) { try { dlNs = window.claude && window.claude.use ? await window.claude.use('downloads') : null; } catch (e) { dlNs = null; } } return dlNs; }
 setTimeout(dlGet, 0);
 async function deliverBlob(name, blob) {
+  indiBelirsiz = false;
   const dl = await dlGet();
   if (dl) {
     try { await dl.save({filename: name, data: blob}); toast('Dosya hazır: ' + name); return true; }
@@ -2161,7 +2325,7 @@ async function deliverBlob(name, blob) {
   }
   try { const f = new File([blob], name, {type: blob.type}); if (navigator.canShare && navigator.canShare({files: [f]})) { await navigator.share({files: [f], title: name}); return true; } } catch (e) { if (e.name === 'AbortError') { toast('İndirme iptal edildi'); return false; } }
   try { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000); return true; } catch (e) { toast('Dosya indirilemedi'); return false; }
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000); indiBelirsiz = true; return true; } catch (e) { toast('Dosya indirilemedi'); return false; }
 }
 
 /* ---------- Kayıt kontrolü: sadece bakar, hiçbir kaydı değiştirmez ---------- */
@@ -2273,9 +2437,18 @@ function ayarOku(root) {
 }
 function vKurulum() {
   return `<section class="hero"><div><h2>Hoş geldin</h2><p>Birkaç bilgiyle başlayalım. Hepsini sonra Menü (•••) → Ayarlar'dan değiştirebilirsin.</p></div></section>
+  ${yedekVar().length ? geriCard() : ''}
   <form class="card" id="fk" novalidate>${ayarAlan()}<div class="btns"><button class="pri">Başla</button></div><p class="err" id="err"></p></form>
+  ${yedekVar().length ? '' : geriCard()}
   <section class="card"><h3>Önce bakmak mı istersin?</h3><p class="sub">Uygulamayı uydurma örnek kayıtlarla gez. Sonra Menü → Örnek verileri sil ile kendi kayıtlarına başlarsın.</p>
   <div class="btns"><button class="sec" style="flex:1" data-act="ornek">Örnek verilerle dene</button></div></section>`;
+}
+/* Kayıtlar boş ama yedek varsa ya da telefon değiştiyse geri dönüş yolu ilk ekranda görünür */
+const yedekVar = () => DEMO || db ? [] : lbkList().filter(x => validState(x.state) && CNT(x.state) && !(x.state.settings || {}).ornek);
+function geriCard() {
+  const y = yedekVar();
+  return `<section class="card"><h3>${y.length ? 'Bu telefonda yedeğin var' : 'Daha önce kullandın mı?'}</h3><p class="sub">${y.length ? `Kayıtlar boş görünüyor ama ${y.length} otomatik yedek duruyor. Son yedekte ${num(y[0].state.harvests.length, 0)} hasat var.` : 'Telefon değiştirdiysen ya da uygulamayı yeniden kurduysan yedek dosyanla kaldığın yerden devam et.'}</p>
+  ${y.length ? '<div class="btns"><button class="pri" data-act="yedekler">Yedekleri göster</button></div>' : ''}<div class="btns"><button class="sec" style="flex:1" data-act="dosyadan">Yedek dosyasından yükle</button></div></section>`;
 }
 function submitK() { const m = ayarOku(document); if (m) return fail(m); ST().kurulum = today(); if (!save('Ayarlar kaydedildi')) return; location.hash = 'hasat'; render(true); toast('Hazır, ilk hasadını girebilirsin'); }
 function ayarDlg() {
@@ -2292,8 +2465,15 @@ function ayarDlg() {
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
 // Yalnızca menüden açılır. Eski görüldü işaretleri olduğu gibi kalır.
 function yeniliklerDlg() {
-  dialog(`<h3>Yenilikler · 25.7</h3>
+  dialog(`<h3>Yenilikler · 26</h3>
   <ul style="margin:6px 0 0;padding-left:18px">
+  <li>Yarım yazdığın form artık silinmez: başka düğmeye basman ya da sekme değiştirmen yazdıklarını götürmez.</li>
+  <li>Yedekler daha sağlam: art arda geri yükleme eski günlük yedekleri silmez, telefonda yer azalınca yeni kayıt engellenmez.</li>
+  <li>Bir kayıt bozulursa sayfa boş kalmaz; yedeğe uygulamanın içinden dönebilirsin.</li>
+  <li>Hasat sayfasında "+ Hasat ekle" düğmesi, haftalık hasat grafiği, geçen sezonla kıyas ve masraf çıkınca kalan para var.</li>
+  <li>Kayıtlar ay ay gruplanır; ayın toplam kilosu ve parası başlıkta yazar.</li>
+  <li>İkinci alıcının iade faturası gelir sayılmaz. Nokta ile yazılan 0.500 artık yarım okunur.</li>
+  </ul><p style="margin:14px 0 0;font-weight:700">Önceki güncellemeler</p><ul style="margin:6px 0 0;padding-left:18px">
   <li>Menü'de "Kayıtlarımı kontrol et": çift hasat, gelmeyen fatura, yanlış kasa ya da fiyat olabilecek kayıtları gösterir. Hiçbir şeyi değiştirmez.</li>
   <li>Yedeği tek düğmeyle WhatsApp'ta kendine ya da Dosyalar'a gönderebilirsin. Yedeğin yoksa uygulama daha açık uyarır.</li>
   <li>Fatura elle girdiğin bir hasada benziyorsa artık iki kez yazılmaz: sayfanın başında "Bu, elle girdiğin hasat mı?" diye sorulur.</li>
@@ -2342,6 +2522,7 @@ function ornekYukle() {
 }
 function ornekSil() {
   confirmDlg('Örnek veriler silinsin mi?', 'Bütün örnek kayıtlar silinir ve kurulum ekranı açılır. Örneklerin üstüne kendi kaydını girdiysen o da silinir.', 'Sil', async () => {
+    if (!ST().ornek) { render(); toast('Örnek veriler zaten silinmiş; hiçbir kayıt değiştirilmedi.'); return; }
     if (!await restoreState(window.SEED, 'Örnek veriler silinmeden önce', 'Örnek veriler silindi')) return; location.hash = 'hasat'; render(true); toast('Örnek veriler silindi');
   });
 }
@@ -2355,27 +2536,62 @@ function render(top) {
   const v = cur(), d = new Date(), kur = !ST().kurulum && !CNT(S);
   $('#today').textContent = d.getDate() + ' ' + MONTHS_L[d.getMonth()] + ' ' + DAYS[d.getDay()];
   const nv = $('#nav'), na = $('#nav a[data-v="ayri"]'); nv.classList.toggle('hid', kur); na.classList.toggle('hid', !AYRI()); na.querySelector('span').textContent = AYRI().split(/\s+/)[0] || 'Diğer'; nv.style.gridTemplateColumns = `repeat(${AYRI() ? 5 : 4},minmax(0,1fr))`;
-  const el = $('#view'); el.innerHTML = `<div class="view">${kur ? vKurulum() : VIEWS[v]()}</div>`;
-  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.dataset.v === v));
+  /* Klavye ve ekran okuyucu yerini kaybetmesin: basılan düğme yeniden çizilince odak ona döner */
+  const ak = document.activeElement, oz = ak && ak.tagName === 'BUTTON' && ak.closest('#view') && [...ak.attributes].find(x => x.name.startsWith('data-')), odak = oz ? `[${oz.name}="${CSS.escape(oz.value)}"]` : '';
+  let ic; try { ic = kur ? vKurulum() : VIEWS[v](); } catch (e) { ic = hataSayfa(e); }
+  const el = $('#view'); el.innerHTML = `<div class="view">${ic}</div>`;
+  document.querySelectorAll('#nav a').forEach(a => { a.classList.toggle('on', a.dataset.v === v); if (a.dataset.v === v) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   if ($('#h-kg')) calcH();
+  { const x = duzenlenen(); if (x) ui.edit.asil = JSON.stringify(x); }
+  ui.gor = kur ? 'kurulum' : v; ui.cizilen = ui.edit ? ui.edit.id : null;
+  if (odak) { const x = document.querySelector(odak); if (x && x.focus) x.focus({preventScroll: true}); }
   if (top) scrollTo(0, 0);
 }
-function fail(m) { $('#err').textContent = m; }
-function done(msg) { const ed = ui.edit; ui.edit = null; const saved = save(msg); if (!saved) { ui.edit = ed; keepRender(); return; } render(); toast(msg); }
+/* Tek bir bozuk kayıt sayfayı boş bırakmasın: kayıtlara dokunulmaz, menü ve yedekler açık kalır */
+function hataSayfa(e) {
+  return `<section class="card"><h3>Bu sayfa açılamadı</h3><p role="alert">Kayıtların silinmedi, bu telefonda duruyor. Bir kayıt eksik ya da bozuk olabilir. Önce yedeği gönder, sonra son iyi yedeğe dönebilirsin.</p>
+  <div class="btns"><button class="pri" data-act="export">Yedeği gönder</button></div><div class="btns"><button class="sec" style="flex:1" data-act="yedekler">Otomatik yedekler</button></div>
+  <p class="note">Hata: ${esc(e && e.message || 'bilinmiyor')}</p></section>`;
+}
+/* Hata, ilgili kutunun hemen altında yazar ve kutuya gidilir; kutu yoksa düğmenin altında kalır */
+function alanHata(id, m) {
+  const x = id && $('#' + id); if (!x || !x.closest || !x.after) return false;
+  document.querySelectorAll('.alan-hata').forEach(y => y.remove()); document.querySelectorAll('[aria-invalid]').forEach(y => y.removeAttribute('aria-invalid'));
+  const p = document.createElement('p'); p.className = 'err alan-hata'; p.id = id + '-hata'; p.setAttribute('role', 'alert'); p.textContent = m;
+  const det = x.closest('details'); if (det) det.open = true;
+  x.after(p); x.setAttribute('aria-invalid', 'true'); x.setAttribute('aria-describedby', p.id); x.focus();
+  x.addEventListener('input', () => { p.remove(); x.removeAttribute('aria-invalid'); x.removeAttribute('aria-describedby'); }, {once: true});
+  return true;
+}
+function fail(m, id) { const e = $('#err'), yerinde = alanHata(id, m); if (e) e.textContent = yerinde ? '' : m; }
+function uyar(m, id) { if (!alanHata(id, m)) toast(m); }
+function done(msg) { const ed = ui.edit; ui.edit = null; const saved = save(msg); if (!saved) { ui.edit = ed; keepRender(); return; } ui.deneme = {}; render(); toast(msg); }
 let tt;
 function toast(msg, undo) {
   document.querySelector('.toast')?.remove(); clearTimeout(tt);
   const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status');
   t.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button>Geri al</button>' : ''}`;
   if (undo) t.querySelector('button').onclick = async () => { if (await undo() !== false) t.remove(); };
-  document.body.append(t); tt = setTimeout(() => t.remove(), undo ? 6000 : 2400);
+  document.body.append(t); tt = setTimeout(() => t.remove(), undo ? 8000 : Math.min(9000, Math.max(2600, String(msg).length * 65))); /* uzun uyarı okunacak kadar kalır */
 }
 function dialog(html, bind) {
   const d = document.createElement('div'); d.className = 'dlg';
-  d.innerHTML = `<div role="dialog" aria-modal="true">${html}</div>`;
-  d.addEventListener('click', e => { if (e.target === d || e.target.closest('[data-close]')) d.remove(); });
-  document.body.append(d); bind && bind(d); return d;
+  d.innerHTML = `<div role="dialog" aria-modal="true" tabindex="-1">${html}</div>`;
+  /* Yanına yanlışlıkla dokununca yazılanlar gitmesin: değişmiş form yalnızca düğmesiyle kapanır */
+  d.addEventListener('click', e => { if (e.target === d ? ![...d.querySelectorAll('input,select,textarea')].some(formDegisti) : e.target.closest('[data-close]')) d.remove(); });
+  const once = document.activeElement, sil = d.remove.bind(d), p = d.querySelector('[role=dialog]'), h = d.querySelector('h3');
+  d.remove = () => { sil(); if (once && once.isConnected && once.focus && !document.querySelector('.dlg')) once.focus({preventScroll: true}); };
+  if (p && h && h.textContent && p.setAttribute) p.setAttribute('aria-label', h.textContent);
+  document.body.append(d); if (p && p.focus) p.focus({preventScroll: true}); bind && bind(d); return d;
 }
+document.addEventListener('keydown', e => {
+  const d = [...document.querySelectorAll('.dlg')].pop(); if (!d) return;
+  if (e.key === 'Escape') { if (![...d.querySelectorAll('input,select,textarea')].some(formDegisti)) d.remove(); return; }
+  if (e.key !== 'Tab') return;
+  const l = [...d.querySelectorAll('button,a[href],input,select,textarea,summary')].filter(x => !x.disabled && x.getClientRects().length); if (!l.length) return;
+  const i = l.indexOf(document.activeElement);
+  if (e.shiftKey ? i <= 0 : i === l.length - 1 || i < 0) { e.preventDefault(); l[e.shiftKey ? l.length - 1 : 0].focus(); }
+});
 function confirmDlg(title, text, ok, fn) {
   dialog(`<h3>${title}</h3><p class="note" style="font-size:15px">${text}</p><div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">${ok}</button></div>`,
     d => d.querySelector('#ok').onclick = () => { d.remove(); fn(); });
@@ -2391,7 +2607,9 @@ document.addEventListener('click', e => {
   const b = e.target.closest('button,[data-season]'); if (!b || b.closest('.dlg')) return;
   if (b.dataset.detail) { hDetail(b.dataset.detail); return; }
   if (b.dataset.tinv) { tDetail(b.dataset.tinv); return; }
-  if (b.dataset.chkok) { if (!SEEN().includes(b.dataset.chkok)) SEEN().push(b.dataset.chkok); const saved = save('Uyarı kapatıldı'); render(); if (saved) toast('Uyarı kapatıldı'); return; }
+  if (b.dataset.git) { const x = document.getElementById(b.dataset.git); if (x) { x.closest('form').scrollIntoView({behavior: 'smooth', block: 'start'}); x.focus({preventScroll: true}); } return; }
+  if (b.dataset.daha) { ui.say[b.dataset.daha] = (ui.say[b.dataset.daha] || 30) + 60; keepRender(); return; }
+  if (b.dataset.chkok) { if (!SEEN().includes(b.dataset.chkok)) SEEN().push(b.dataset.chkok); const saved = save('Uyarı kapatıldı'); keepRender(); if (saved) toast('Uyarı kapatıldı'); return; }
   if (b.dataset.chk) { const c = b.dataset.chk.indexOf(':'), k = b.dataset.chk.slice(0, c), key = b.dataset.chk.slice(c + 1), i = (k === 'ana' ? S.invoices : activeAyri()).find(x => invKey(x) === key); if (i) invDlg(i, k); return; }
   if (b.dataset.tpdel) { const x = TP().find(y => y.id === b.dataset.tpdel); if (x) confirmDlg('Ödeme silinsin mi?', `${fd(x.date)} · ${TL(Number(x.amount))}. Silinen kayıtlar menüsünden geri getirilebilir.`, 'Sil', () => remove('t', x.id)); return; }
   if (b.dataset.shipun) { confirmDlg('Kasa bu faturadan ayrılsın mı?', 'Kasa tekrar "Fatura bekleniyor" olur ve bu faturaya bir daha bağlanmaz. Faturaya ve hasat kayıtlarına başka bir şey olmaz.', 'Ayır', () => unShip(b.dataset.shipun)); return; }
@@ -2401,29 +2619,32 @@ document.addEventListener('click', e => {
   if (b.dataset.bagla) { bagliyorum(b.dataset.bagla, b.dataset.hid); return; }
   if (b.dataset.copten) { const x = (S.trash || []).find(y => y.t === 'h' && y.item && y.item.id === b.dataset.copten); if (x && restoreTrash('h', x.at, x.item.id)) toast('Hasat geri getirildi'); return; }
   if (b.dataset.addinv) { const i = S.invoices.find(i => invKey(i) === b.dataset.addinv), before = stateCopy(); if (i && tabloyaEkle(i) && saveRollback(before, 'Fatura satırı tabloya eklendi')) toast('Tabloya eklendi'); return; }
-  if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); ui.edit = {t, id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
-  if (b.dataset.cat) { ui.cat = b.dataset.cat; render(); return; }
+  if (b.dataset.edit) { const [t, id] = b.dataset.edit.split(':'); ui.edit = {t, id}; render(); ($({h: '#fh', e: '#fe', p: '#fp'}[t]) || $('#view')).scrollIntoView({behavior: 'smooth', block: 'start'}); return; }
+  if (b.dataset.cat) { ui.cat = b.dataset.cat; ui.say.e = 0; keepRender(); return; }
   if (b.dataset.ptype) { ui.ptype = b.dataset.ptype; ui.ptypeId = ui.edit ? ui.edit.id : null; keepForm(render); return; }
   if (b.dataset.collect) { collectPayment(b.dataset.collect); return; }
-  if (b.dataset.season) { S.active = b.dataset.season; ui.edit = null; save('Sezon değişti'); location.hash = 'hasat'; render(true); return; }
+  if (b.dataset.season) { const z = S.seasons.find(s => String(s.id) === b.dataset.season); if (!z) return; S.active = z.id; ui.edit = null; save('Sezon değişti'); location.hash = 'hasat'; render(true); return; }
   const a = b.dataset.act;
   if (a === 'ayarlar') { ayarDlg(); return; }
   if (a === 'ornek') { ornekYukle(); return; }
   if (a === 'export') { exportBackup(); return; }
-  if (a === 'snooze') { try { localStorage.setItem('seraTakip.bkSnooze', String(Date.now() + 3 * 864e5)); } catch (e) {} render(); return; }
-  if (a === 'more') { ui.more = !ui.more; render(); }
+  if (a === 'yedekler') { backupsDlg(); return; }
+  if (a === 'dosyadan') { yedekSec(); return; }
+  if (a === 'snooze') { try { localStorage.setItem('seraTakip.bkSnooze', String(Date.now() + 3 * 864e5)); } catch (e) {} keepRender(); return; }
+  if (a === 'more') { ui.more = !ui.more; b.setAttribute('aria-expanded', String(ui.more)); b.querySelector('i').textContent = ui.more ? '−' : '+'; const m = document.querySelector('.mini'); if (m) m.classList.toggle('hid', !ui.more); return; }
   if (a === 'cancel') { ui.edit = null; render(); }
   if (a === 'delete') { const e = ui.edit; confirmDlg('Kayıt silinsin mi?', 'Silinen kayıtlar menüsünden geri getirilebilir.', 'Sil', () => remove(e.t, e.id)); return; }
   if (a === 'season-merge') { mergeSeasonsDlg(); return; }
   if (a === 'season-save') { const s = season(); s.name = $('#s-name').value.trim() || s.name; s.start = $('#s-start').value || s.start; if (!save('Sezon kaydedildi')) return; render(); toast('Sezon kaydedildi'); }
   if (a === 'season-new') dialog(`<h3>Yeni sezon</h3><p class="note" style="font-size:15px">${esc(season().name)} kapanır ve arşive geçer. Kayıtları silinmez, Sezonlar sekmesinden her zaman açılabilir.</p>
     <label for="n-name">Yeni sezonun adı</label><input id="n-name" value="${new Date().getFullYear() + 1} Bahar sezonu"><div class="btns"><button class="sec" data-close>Vazgeç</button><button class="pri" id="ok">Başlat</button></div>`,
-    d => d.querySelector('#ok').onclick = async () => { const ok = d.querySelector('#ok'); if (ok.disabled) return; ok.disabled = true; const snap = canonical(S);
+    d => { const sid = S.active; d.querySelector('#ok').onclick = async () => { const ok = d.querySelector('#ok'); if (ok.disabled) return; ok.disabled = true; const snap = canonical(S);
+      if (S.active !== sid || season().closed) { d.remove(); render(); toast('Sezon bu arada değişmiş; yeni sezon açılmadı.'); return; }
       if (!await bkSaveVerified('onceki', S, 'Yeni sezon öncesi')) { ok.disabled = false; toast('Güvenlik yedeği alınamadı; yeni sezon açılmadı. Kayıtlar değişmedi.'); return; }
       if (snap !== canonical(S)) { ok.disabled = false; toast('Kayıtlar bu arada değişti; tekrar dene.'); return; }
       season().closed = today(); const id = 's' + uid().slice(0, 8); S.seasons.push({id, name: d.querySelector('#n-name').value.trim() || 'Yeni sezon', start: today(), closed: null}); S.active = id;
       if (!save('Yeni sezon başladı')) { ok.disabled = false; return; }
-      d.remove(); location.hash = 'hasat'; render(true); });
+      d.remove(); location.hash = 'hasat'; render(true); }; });
 });
 /* İki açık sezon tek sezonda toplanır: önce doğrulanmış yedek alınır, sonra diğer açık sezonların kayıtları seçilen sezona taşınır. Kapalı sezonlara dokunulmaz. */
 function mergeSeasonsDlg() {
@@ -2460,6 +2681,7 @@ function remove(t, id) {
   if (saved) toast('Kayıt silindi', () => undoRemoved(t, gone, at, i));
 }
 function undoRemoved(t, gone, at, index) {
+  if (t === 'h' && baskaBagli(gone.id)) return false;
   const before = stateCopy(), a = S[ARR[t]] || (S[ARR[t]] = []);
   if (!a.some(x => x.id === gone.id)) a.splice(Math.min(index, a.length), 0, gone);
   S.trash = (S.trash || []).filter(x => !(x.item && x.item.id === gone.id && x.at === at));
@@ -2492,7 +2714,7 @@ function collectPayment(id) {
   if (saved) toast('Çek tahsil edildi', () => undoCollected(prev));
   return saved;
 }
-const dot = s => { if (!s) return '—'; const [y, m, d] = s.split('-'); return d + '.' + m + '.' + y; };
+const dot = s => { if (!s) return '—'; const [y, m, d] = String(s).slice(0, 10).split('-').map(esc); return d + '.' + m + '.' + y; };
 function invDetail(x) {
   const i = invOf(x.id); if (!i && !x.lines) return '';
   const lines = x.lines || [];
@@ -2528,16 +2750,20 @@ function hDetail(id) {
     ${cell('Kasa', x.kasa ? num(x.kasa, 0) : '—')}${cell('Fiyat (TL/kg)', x.price ? TL(x.price) : '—')}
     ${cell('Tutar (net TL)', TL(x.net), 1)}${cell('Toplam (net TL)', TL(run))}
   </div>${invDetail(x)}<div class="dact"><button class="sec" data-close style="margin-right:auto">Kapat</button><button class="sec ed" id="d-ed">Düzelt</button><button class="sec del" id="d-del">Sil</button></div></div>`, d => {
-    d.querySelector('#d-ed').onclick = () => { d.remove(); ui.edit = {t: 'h', id}; render(); document.querySelector('form.card').scrollIntoView({behavior: 'smooth', block: 'start'}); };
+    d.querySelector('#d-ed').onclick = () => { d.remove(); if (cur() !== 'hasat') location.hash = 'hasat'; ui.duzelt = ui.edit = {t: 'h', id}; render(); $('#fh').scrollIntoView({behavior: 'smooth', block: 'start'}); };
     d.querySelector('#d-del').onclick = () => { d.remove(); confirmDlg('Hasat kaydı silinsin mi?', `${fd(x.date)} · ${num(x.kg, 0)} kg. Silinen kayıtlar menüsünden geri getirilebilir.`, 'Sil', () => remove('h', id)); };
   });
 }
 const TK = {h: 'Hasat', e: 'Masraf', p: 'Tahsilat', t: 'Diğer alıcı ödemesi'};
+function baskaBagli(id) {
+  if (!S.invoices.some(v => (v.deleted || []).includes(id) && v.added !== id && !(v.links || []).some(L => L.harvestIds.includes(id)))) return false;
+  toast('Bu hasadın faturası artık başka bir hasada bağlı; geri getirilirse iki kez sayılır.'); return true;
+}
 function restoreTrash(t, at, id) {
   const before = stateCopy(), tr = S.trash || [], index = tr.findIndex(x => x.t === t && x.at === at && x.item && x.item.id === id);
   if (index < 0) return false;
   /* Faturası bu arada başka bir hasada bağlandıysa geri getirmek aynı malı iki kez saydırır */
-  if (t === 'h' && S.invoices.some(v => (v.deleted || []).includes(id) && v.added !== id && !(v.links || []).some(L => L.harvestIds.includes(id)))) { toast('Bu hasadın faturası artık başka bir hasada bağlı; geri getirilirse iki kez sayılır.'); return false; }
+  if (t === 'h' && baskaBagli(id)) return false;
   const [x] = tr.splice(index, 1), arr = S[ARR[x.t]] || (S[ARR[x.t]] = []);
   if (!arr.some(y => y.id === x.item.id)) arr.push(x.item);
   if (x.t === 'h') S.invoices.forEach(v => { if (v.deleted) v.deleted = v.deleted.filter(k => k !== x.item.id); });
@@ -2581,30 +2807,34 @@ function keepForm(fn) {
 
 /* ---------- Menü: ayarlar, yedek, dışa aktarma ---------- */
 function deliver(name, text, type) { return deliverBlob(name, new Blob([text], {type})); }
-const csvCell = v => { v = v ?? ''; if (typeof v === 'number') return num(v, v % 1 ? 2 : 0).replace(/\./g, ''); v = String(v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+const csvCell = v => { v = v ?? ''; if (typeof v === 'number') return num(v, v % 1 ? 2 : 0).replace(/\./g, ''); v = String(v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; /* Excel yazıyı formül sanmasın */ return /[;"\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
 const csv = (head, rows) => '﻿' + [head, ...rows].map(r => r.map(csvCell).join(';')).join('\r\n');
 function exportCsv(kind) {
-  const t = totals(), n = season().name.replace(/\s+/g, '-');
+  const t = totals(), n = String(season().name || 'sezon').replace(/\s+/g, '-');
   if (kind === 'h') deliver(`hasat-${n}.csv`, csv(['Tarih', 'Kg', 'Fiyat (TL/kg)', 'Net tutar (TL)', 'Kime gitti'], [...t.h].sort(byDate).reverse().map(x => [x.date, x.kg, x.price, x.net, x.kime || ''])), 'text/csv');
   if (kind === 'e') deliver(`masraf-${n}.csv`, csv(['Tarih', 'Kategori', 'Açıklama', 'Miktar', 'Birim', 'Tutar (TL)'], [...t.e].sort(byDate).reverse().map(x => [x.date, x.cat, x.desc, x.qty, x.unit, x.amount])), 'text/csv');
   if (kind === 'p') deliver(`tahsilat-${n}.csv`, csv(['Alınma tarihi', 'Tür', 'Halci / firma', 'Tutar (TL)', 'Vade', 'Durum', 'Tahsil tarihi', 'Çek no', 'Banka', 'Açıklama'], [...t.p].sort(byDate).reverse().map(x => [x.date, x.type === 'cash' ? 'Nakit' : 'Çek', x.party, x.amount, x.due, PST[x.status] || x.status, x.collectedOn, x.no, x.bank, x.note])), 'text/csv');
 }
 $('#more').onclick = () => dialog(`<h3>Menü</h3>
+  <button type="button" class="kapat" data-close aria-label="Kapat">×</button>
   <div class="card menu">
     <button id="m-ay">Ayarlar<small>Ürün, halci, kesinti oranı, sera alanı, e-fatura · ${esc([URUN(), ST().halci ? HALCI() : '', '%' + num(ST().kesinti || 0, 1)].filter(Boolean).join(' · '))}</small></button>
-    <button id="m-ab">Otomatik yedekler<small>${db ? 'Her gün buluta kendiliğinden alınır' : 'Her gün bu telefonda kendiliğinden alınır'} · geri dönmek için</small></button>
     <button id="m-kon">Kayıtlarımı kontrol et<small>Çift kayıt, eksik fatura, yanlış kasa ya da fiyat var mı bakar</small></button>
     <button id="m-tr">Silinen kayıtlar<small>${(S.trash || []).length} kayıt · geri getirilebilir</small></button>
-    <button id="m-yeni">Yenilikler<small>Son güncellemede neler değişti?</small></button>
+  </div><p class="grup">Yedek</p><div class="card menu">
     ${hasClaude || KOPRU() ? `<button id="m-gd">Google Drive'a yedekle<small>Her gün yedek, haftada bir Excel tablosu · "Sera Hasat Takip Yedekleri" klasörü · ${ST().lastDrive ? 'son ' + fd(ST().lastDrive) : 'henüz alınmadı'}</small></button>` : ''}
     <button id="m-bk">Yedeği gönder<small>WhatsApp'ta kendine ya da Dosyalar'a · tüm sezonlar, tek dosya · ${ST().lastExport ? 'son ' + fd(ST().lastExport) : 'henüz alınmadı'}</small></button>
+    <button id="m-ab">Otomatik yedekler<small>${db ? 'Her gün buluta kendiliğinden alınır' : 'Her gün bu telefonda kendiliğinden alınır'} · geri dönmek için</small></button>
     <button id="m-rs">Yedekten geri yükle<small>Bu telefondaki kayıtların yerine geçer</small></button>
+  </div><p class="grup">Excel</p><div class="card menu">
     <button id="m-xl">Tümünü Excel'e aktar<small>Bütün sezonlar: hasat, çekler, masraflar ve faturalar · .xlsx</small></button>
     <button data-x="h">Hasatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     <button data-x="e">Masrafları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
     <button data-x="p">Tahsilatları Excel'e aktar<small>Görüntülenen sezon, .csv</small></button>
+  </div><div class="card menu">
+    <button id="m-yeni">Yenilikler<small>Son güncellemede neler değişti?</small></button>
     ${ST().ornek ? '<button id="m-os" class="del">Örnek verileri sil<small>Baştan, kendi kayıtlarınla başla</small></button>' : ''}
-  </div><input type="file" id="m-file" accept=".json,.txt,application/json,text/plain" class="hid">
+  </div>
   <p class="note">Telefonda: Safari'de Paylaş → Ana Ekrana Ekle ile uygulama olarak kullanın.</p>
   <p class="note">Sera Hasat Takip ücretsiz ve açık kaynaklıdır. Hesaplar bilgi amaçlıdır, muhasebecinin yerine geçmez. Kesinti oranları zamanla değişebilir; faturanı kontrol et.</p>
   <div class="btns"><button class="sec" style="flex:1" data-close>Kapat</button></div>`, d => {
@@ -2613,8 +2843,13 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
   on('#m-ay', ayarDlg); on('#m-ab', backupsDlg); on('#m-tr', trashDlg); on('#m-bk', exportBackup); on('#m-gd', () => driveBackup(true)); on('#m-os', ornekSil);
   d.querySelectorAll('[data-x]').forEach(b => b.onclick = () => { d.remove(); exportCsv(b.dataset.x); });
   d.querySelector('#m-xl').onclick = () => { d.remove(); exportXlsx(); };
-  const f = d.querySelector('#m-file');
-  d.querySelector('#m-rs').onclick = () => f.click();
+  on('#m-rs', yedekSec);
+});
+/* Yedek dosyası seçtirir; menüden ve ilk kurulum ekranından kullanılır */
+function yedekSec() {
+  const f = document.createElement('input');
+  f.type = 'file'; f.accept = '.json,.txt,application/json,text/plain'; f.className = 'hid';
+  document.body.append(f); /* iPhone'da sayfaya eklenmemiş dosya seçicinin sonucu kaybolabiliyor */
   f.onchange = async () => {
     try {
       const data = JSON.parse(await f.files[0].text());
@@ -2637,15 +2872,24 @@ $('#more').onclick = () => dialog(`<h3>Menü</h3>
             try { await db.doc('ayri/' + invoiceDocId(t)).set(t); } catch (e) { missed++; }
           }
         }
-        d.remove(); render(true);
+        location.hash = 'hasat'; render(true);
         toast(missed ? missed + ' ayrı fatura yüklenemedi. Diğer kayıtlar yüklendi.' : eksik ? 'Yedek yüklendi. Bu yedekte ' + (AYRI() || 'diğer alıcı') + ' faturaları eksik olabilir; e-postadan yeniden gelirler.' : 'Yedek yüklendi');
       });
     } catch (e) { toast('Bu dosya Sera Hasat Takip yedeği değil'); }
-    f.value = '';
+    f.remove();
   };
-});
+  f.click();
+}
 
-addEventListener('hashchange', () => { ui.edit = null; render(true); });
+/* Sekme değişince yarım kalan yeni kayıt formu hatırlanır, geri dönünce aynı yerden devam edilir (yalnızca uygulama açıkken) */
+addEventListener('hashchange', () => {
+  const v = cur(), d = ui.duzelt; ui.duzelt = null;
+  if (ui.gor && ui.gor !== v && !ui.cizilen) ui.taslak[ui.gor] = formOku();
+  if (d && v === 'hasat' && ui.edit === d) return;
+  document.querySelectorAll('.dlg').forEach(x => x.remove());
+  ui.edit = null; ui.say = {}; ui.deneme = {}; render(true);
+  formYaz(ui.taslak[v]); delete ui.taslak[v];
+});
 render();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }

@@ -61,3 +61,12 @@ test('Ağ cevap vermeden beklerse kayıtlı kopya açılır; kopya yoksa ağ bek
   const c = await boot({slowNow: true, fetcher: () => new Promise(r => setTimeout(() => r(new Response('geç ağ')), 40))});
   assert.equal(await (await c.request(u)).response.text(), 'geç ağ');
 });
+
+test('Sunucu 503 ya da 404 verirse telefondaki kopya açılır, kopya bozulmaz', async () => {
+  const u = 'https://app.test/sera/app.js';
+  for (const status of [503, 404]) {
+    const b = await boot({fetcher: async () => new Response('hata', {status}), cached: new Map([[u, new Response('kayıtlı')]])});
+    assert.equal(await (await b.request(u)).response.text(), 'kayıtlı'); assert.deepEqual(b.puts, []);
+  }
+  assert.equal((await (await boot({fetcher: async () => new Response('x', {status: 503})})).request(u)).response.status, 503);
+});

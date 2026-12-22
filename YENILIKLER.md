@@ -1,5 +1,35 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 26
+
+**Kayıt güvenliği**
+
+- Yarım yazılmış form silinmez: başka bir düğmeye basmak, çek tahsil etmek, kasa kaydetmek ya da sekme değiştirmek yazılanları götürmez.
+- Art arda geri yükleme önceki günlerin yedeklerini, en dolu yedeği ve son güvenlik kopyasını silmez (yine en çok 5 yedek tutulur, yedeğin biçimi aynıdır).
+- Yedekler telefonun deposunu doldurursa yeni kayıt engellenmez; en eski günlük yedek bırakılır, en az bir yedek hep kalır. Başarısız bir geri yükleme eski yedekleri eksiltmez.
+- Eksik ya da bozuk bir kayıt sayfayı boş bırakmaz. Ana kayıt okunamazsa yedekle uygulamanın içinden açılır; okunamayan kayıt da ayrıca saklanır.
+- İlk kurulum ekranında "Yedek dosyasından yükle" var; telefonda otomatik yedek duruyorsa gösterilir.
+- Uygulama, tarihi eksik ikinci alıcı faturası içeren kendi yedeğini geri çevirmez.
+- İki sekme aynı anda yazarsa, bir sekmede kaldırılan sezona diğerinde kayıt girilirse ya da form açıkken kayıt başka yerden değişirse hiçbir kayıt kaybolmaz ve çift yazılmaz.
+- Yedek dosyası bağlantıyla indirildiyse "yedek alındı" denmeden önce dosyanın indiği sorulur.
+- Sunucu geçici hata verirse uygulama telefondaki kopyayla açılır.
+
+**Hesaplar**
+
+- İkinci alıcının iade faturası kazanca eklenmez. Ada ya da vergi numarasına uymadığı için hesaba katılmayan ödeme varsa yazar.
+- Çok satırlı faturada aynı kasalar iki hasada birden yazılmaz. Sezonu yazılmamış eski fatura her yeni sezonun borcuna eklenmez.
+- "0.500" yarım okunur (eskiden 500). Excel'de "12,5" gibi miktarlar dosyayı bozmaz.
+- Hızlı "Geri al", faturası başka hasada bağlanmış hasadı ikinci kez saydırmaz.
+
+**Görünüm**
+
+- Hasat sayfası: rakamlar, "+ Hasat ekle" ve "+ Kasa" düğmeleri en üstte; yaklaşan çekler tek kutuda; form kısaldı.
+- Haftalık hasat grafiği, geçen sezonla aynı güne kadar kıyas, masraf çıkınca kalan para ve 1 kg'ın masrafı.
+- Kayıtlar ay ay gruplanır, ayın toplamı başlıkta yazar, ilk 30 kayıt gösterilir.
+- Hata mesajı ilgili kutunun altında çıkar. Menü bölümlere ayrıldı. Eski telefonlarda renkler kaybolmaz. Klavye ve ekran okuyucu desteği iyileşti.
+
+Kayıtların biçimi değişmedi, eski kayıtlar değiştirilmez. Köprü kodu ve köprü ayarları değişmedi.
+
 ## Aralık 2026 · Sürüm 25.7
 
 - Menü (•••) → "Kayıtlarımı kontrol et": çift yazılmış olabilecek hasat, 10 günü geçip faturası gelmeyen hasat, tabloya bağlanmamış fatura, kiloya uymayan kasa, olağandışı fiyat, fazla dar ürün adı, çift tahsilat ve masraf tek listede gösterilir. Sadece bakar, hiçbir kaydı değiştirmez.
