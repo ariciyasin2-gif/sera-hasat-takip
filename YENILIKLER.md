@@ -1,11 +1,22 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 25.6
+
+- Aynı mal iki kez yazılmaz: Fatura elle girilmiş bir hasada benziyorsa (kilosu %10'a kadar farklı, faturası geç gelmiş, "Kime gitti" başka ya da sezonu kapanmış) kendiliğinden eklenmez; sayfanın başında "Bu, elle girdiğin hasat mı?" diye sorulur.
+- İki üç günün hasadı tek faturada gelir ve toplam kilo biraz farklıysa o da sorulur; kilo ve net hasatlara paylaştırılır.
+- Faturası önce gelmiş bir hasat sonradan elle yazılırsa uygulama uyarır.
+- "Kime gitti" kutusu son yazılan ismi tekrarlamaz, Ayarlar'daki halciyle gelir.
+- "Tabloda yok" uyarısının her zaman çözüm düğmesi var; silinmiş hasat da oradan geri getirilir.
+- İade faturası hasada ve hesaplara girmez, fatura kartında haber verilir.
+- Fatura çoğalınca Hasat sayfası yavaşlamaz. İnternet çok zayıfsa uygulama 4 saniye sonra telefondaki kopyayla açılır.
+- Eski kayıtlar değiştirilmez. Köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 25.4
 
 - Kasa ağırlığı herkesin kendisine göre: Tahmin, kasa başına kiloyu kendi kayıtlarından bulur (10, 20, 30 kg kasa fark etmez). Açık sezonda henüz kasa bilgisi yoksa önceki sezonlara bakılır.
 - Tahmin ayarı penceresine "Bir kasa kaç kg?" kutusu eklendi. Faturası henüz gelmemiş yeni kullanıcı da fiyatı ve kasa kilosunu yazarak tahmini görebilir; fatura yoksa kesinti Ayarlar'daki orandan alınır.
 - Faturadaki "Toplam Kap" sınırı sabit 40 kg değil: kasa ortalamasının iki katı daha büyükse o kullanılır. 50 kg'lık çuvalla çalışanda faturadaki gerçek çuval sayısı da kontrol edilir.
-- Güncellemeden sonra ilk açılışta "Uygulama güncellendi · Yenilikler" kutusu bir kez çıkar; "Tamam" deyince bir daha çıkmaz (bilgi ayarlarda tutulur, diğer telefonda da çıkmaz). Hiç kaydı olmayan yeni kullanıcıya çıkmaz.
+- Yenilikler, Menü (•••) → Yenilikler'den okunur.
 - Kasa kendiliğinden bağlanmadan önce kilo kontrol edilir: faturadaki kilo, kasaların kendi ortalamanla taşıyacağının yarısından az ya da iki katından fazlaysa bağlanmaz; "Faturaya bağla" ile sen seçersin.
 - Köprü kodu değişmedi.
 

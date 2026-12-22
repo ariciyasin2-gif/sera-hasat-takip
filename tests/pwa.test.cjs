@@ -4,7 +4,7 @@ const vm = require('node:vm');
 const fs = require('node:fs');
 const path = require('node:path');
 
-async function boot({fetcher = async () => new Response('network'), cached = new Map(), putFails = false} = {}) {
+async function boot({fetcher = async () => new Response('network'), cached = new Map(), putFails = false, slowNow = false} = {}) {
   const listeners = {}, puts = [], matches = [];
   const cache = {
     async put(req, res) { puts.push(req.url); if (putFails) throw Error('QuotaExceededError'); cached.set(req.url, res); },
@@ -14,7 +14,7 @@ async function boot({fetcher = async () => new Response('network'), cached = new
   const self = {location: new URL('https://app.test/sera/sw.js'), addEventListener: (n, fn) => listeners[n] = fn,
     skipWaiting() {}, clients: {claim() {}}};
   const caches = {open: async () => cache, keys: async () => [], delete: async () => true};
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8'), {self, caches, fetch: fetcher, URL, Request, Response, Promise});
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../sw.js'), 'utf8'), {self, caches, fetch: fetcher, URL, Request, Response, Promise, setTimeout: slowNow ? fn => setTimeout(fn, 5) : setTimeout, clearTimeout});
   return {async request(url, method = 'GET') {
     const e = {request: new Request(url, {method}), respondWith(p) { this.response = p; }};
     listeners.fetch(e);
@@ -52,4 +52,12 @@ test('Ağ ve önbellek yoksa HTML fallback yerine hata yanıtı verir', async ()
   const r = await b.request('https://app.test/sera/app.js');
   assert.equal(r.response.type, 'error');
   assert.deepEqual(b.matches, ['https://app.test/sera/app.js']);
+});
+
+test('Ağ cevap vermeden beklerse kayıtlı kopya açılır; kopya yoksa ağ beklenir', async () => {
+  const u = 'https://app.test/sera/app.js';
+  const b = await boot({slowNow: true, fetcher: () => new Promise(() => {}), cached: new Map([[u, new Response('kayıtlı')]])});
+  assert.equal(await (await b.request(u)).response.text(), 'kayıtlı');
+  const c = await boot({slowNow: true, fetcher: () => new Promise(r => setTimeout(() => r(new Response('geç ağ')), 40))});
+  assert.equal(await (await c.request(u)).response.text(), 'geç ağ');
 });
