@@ -23,6 +23,47 @@ const parse = s => {
   return Number.isFinite(n) ? n : NaN;
 };
 const plain = n => n == null || n === '' ? '' : String(n).replace('.', ',');
+/* Tutar kutuları: yazarken binlik nokta konur (10000 → 10.000). Kural: kutuda ne görünüyorsa o kaydedilir.
+   Kutudaki noktalar her zaman binliktir. Elle yazılan nokta virgül olarak görünür (12.5 → 12,5); arkasından üçüncü rakam
+   gelirse binliktir (10.000). Yapıştırılan metin de aynı biçime çevrilir; anlaşılmayan metne dokunulmaz, kayıtta hata verir. */
+const noktasiz = x => x.replace(/\./g, '');
+function binlik(v) {
+  if (!/^\d*(,\d*)?$/.test(v)) return v;
+  const [t, k] = v.split(',');
+  return (/^[1-9]\d{3,}$/.test(t) ? t.replace(/\B(?=(\d{3})+$)/g, '.') : t) + (k === undefined ? '' : ',' + k);
+}
+/* Dışarıdan gelen metin → noktasız, kuruşu virgüllü; anlaşılmazsa null */
+function tutarMetni(s) {
+  s = s.trim().replace(/^(₺|TL)\s*|\s*(₺|TL)$/gi, '');
+  if (/^[1-9]\d{0,2}(\s\d{3})+(,\d*)?$/.test(s)) s = s.replace(/\s/g, '');
+  if (/^[1-9]\d{0,2}(\.\d{3})+(,\d*)?$/.test(s)) return noktasiz(s);
+  if (/^\d*[.,]?\d*$/.test(s)) return s.replace('.', ',');
+  return null;
+}
+/* o: önceki yazı, a-b: o yazıdaki seçim, v: yeni yazı, yer: imleç, nokta: kuruş virgülü elle nokta basılarak mı kondu */
+function tutarYaz({o, a, b, v, yer, tip, nokta}) {
+  const oldugu = {v, yer, nokta: false};
+  const bozuk = o !== binlik(noktasiz(o));
+  if (tip.startsWith('delete') && !bozuk) { const d = noktasiz(v); return {v: binlik(d), n: noktasiz(v.slice(0, yer)).length, nokta: nokta && d.includes(',')}; }
+  if (tip.startsWith('history') || bozuk) { const d = tutarMetni(v); return d === null ? oldugu : {v: binlik(d), n: d.length, nokta: false}; }
+  let sag = o.slice(b);
+  if (!v.startsWith(o.slice(0, a)) || !v.endsWith(sag) || v.length < a + sag.length) {
+    a = 0; while (a < o.length && a < v.length && o[a] === v[a]) a++;
+    let s = 0; while (s < o.length - a && s < v.length - a && o[o.length - 1 - s] === v[v.length - 1 - s]) s++;
+    sag = s ? o.slice(-s) : '';
+  }
+  const ek = v.slice(a, v.length - sag.length), sol = noktasiz(o.slice(0, a)); sag = noktasiz(sag);
+  const dolu = (sol + sag).includes(',');
+  if (ek === '.' || ek === ',') {
+    if (dolu) return {v: o, n: noktasiz(o.slice(0, b)).length, nokta: false}; /* ikinci virgül yazılmaz, seçili rakam da silinmez */
+    if (ek === '.' && sag.length > 2) return {v: binlik(sol + sag), n: sol.length, nokta: false};
+    return {v: binlik((sol || '0') + ',' + sag), n: (sol || '0').length + 1, nokta: ek === '.'};
+  }
+  const orta = tutarMetni(ek); if (orta === null || (dolu && orta.includes(','))) return oldugu;
+  let d = sol + orta + sag, n = sol.length + orta.length, isaret = nokta && dolu;
+  if (isaret && /^[1-9]\d*,\d{3}$/.test(d)) { if (n > d.indexOf(',')) n--; d = d.replace(',', ''); isaret = false; }
+  return {v: binlik(d), n, nokta: isaret};
+}
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const stamp = () => new Date().toISOString();
 const sum = (a, f) => a.reduce((t, x) => t + (Number(f(x)) || 0), 0);
@@ -1868,7 +1909,7 @@ function vMasraf() {
   <form class="card" id="fe" novalidate>
     <h3>${ed ? 'Masrafı düzenle' : 'Yeni masraf'}</h3>
     <div class="row2"><div><label for="e-date">Tarih</label><input type="date" id="e-date" value="${esc(ed ? ed.date || '' : today())}"></div>
-    <div><label for="e-amount">Tutar (TL)</label><input id="e-amount" inputmode="decimal" placeholder="Örn. 3.300" value="${ed ? esc(plain(ed.amount)) : ''}"></div></div>
+    <div><label for="e-amount">Tutar (TL)</label><input id="e-amount" data-tutar inputmode="decimal" placeholder="Örn. 3.300" value="${ed ? esc(binlik(plain(ed.amount))) : ''}"></div></div>
     <label for="e-cat">Kategori</label><select id="e-cat">${cats.map(c => `<option${(ed ? ed.cat : 'Mazot / yakıt') === c ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>
     <label for="e-desc">Açıklama</label><input id="e-desc" placeholder="Örn. Transit mazot" value="${esc(ed ? ed.desc : '')}">
     <div class="row2"><div><label for="e-qty">Miktar</label><input id="e-qty" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(ed ? ed.qty : '')}"></div>
@@ -1881,6 +1922,7 @@ function vMasraf() {
 }
 function submitE() {
   const amount = parse($('#e-amount').value), desc = $('#e-desc').value.trim();
+  if (kurusFazla('e-amount')) return fail(KURUS_MSG, 'e-amount');
   if (!(amount > 0)) return fail('Tutarı girin.', 'e-amount');
   const v = {date: $('#e-date').value || null, cat: $('#e-cat').value, desc, qty: $('#e-qty').value.trim(), unit: $('#e-unit').value.trim(), amount, updated: stamp()};
   if (ui.edit && !S.expenses.some(x => x.id === ui.edit.id)) { ui.edit = null; render(); return toast('Bu kayıt başka bir yerden silinmiş; değişiklik kaydedilmedi'); }
@@ -1909,7 +1951,7 @@ function vTahsilat() {
     <h3>${ed ? 'Tahsilatı düzenle' : 'Yeni tahsilat'}</h3>
     <label>Ödeme türü</label><div class="seg" role="group"><button type="button" data-ptype="cheque" aria-pressed="${type === 'cheque'}" class="${type === 'cheque' ? 'on' : ''}">Çek</button><button type="button" data-ptype="cash" aria-pressed="${type === 'cash'}" class="${type === 'cash' ? 'on' : ''}">Nakit / havale</button></div>
     <div class="row2"><div><label for="p-date">Alınma tarihi</label><input type="date" id="p-date" value="${esc(ed ? ed.date : today())}"></div>
-    <div><label for="p-amount">Tutar (TL)</label><input id="p-amount" inputmode="decimal" placeholder="Örn. 50.000" value="${ed ? esc(plain(ed.amount)) : ''}"></div></div>
+    <div><label for="p-amount">Tutar (TL)</label><input id="p-amount" data-tutar inputmode="decimal" placeholder="Örn. 50.000" value="${ed ? esc(binlik(plain(ed.amount))) : ''}"></div></div>
     <label for="p-party">Halci / firma</label><input id="p-party" list="parties" placeholder="Örn. ${esc(HALCI())}" value="${esc(ed ? ed.party : (parties[0] || (ST().halci ? HALCI() : '')))}"><datalist id="parties">${parties.map(p => `<option value="${esc(p)}">`).join('')}</datalist>
     <div class="${type === 'cheque' ? '' : 'hid'}">
       <div class="row2"><div><label for="p-due">Vade tarihi</label><input type="date" id="p-due" value="${esc(ed ? ed.due || '' : '')}"></div>
@@ -1924,6 +1966,7 @@ function vTahsilat() {
 }
 function submitP() {
   const amount = parse($('#p-amount').value), type = $('[data-ptype].on').dataset.ptype;
+  if (kurusFazla('p-amount')) return fail(KURUS_MSG, 'p-amount');
   if (!(amount > 0)) return fail('Tutarı girin.', 'p-amount');
   if (!$('#p-date').value) return fail('Tarih seçin.', 'p-date');
   const status = type === 'cash' ? 'not_applicable' : $('#p-status').value;
@@ -2262,7 +2305,7 @@ function tpayCard(tp) {
   return `<form class="card" id="ft" novalidate><div class="hd"><h3>${esc(AYRI() || 'Diğer alıcı')} ödemeleri</h3><span>${l.length} ödeme · ${TL(sum(l, x => Number(x.amount)), 0)}</span></div>
   ${l.length ? `<ul class="list">${l.map(x => `<li>${dtile(x.date)}<div class="lm"><b>${TL(Number(x.amount))} · ${TPT[x.type] || esc(x.type)}</b><span>${[x.type === 'cheque' && x.due ? 'vade ' + fd(x.due) : '', x.note ? esc(x.note) : ''].filter(Boolean).join(' · ') || esc(AYRI())}</span></div><button type="button" class="sec" style="min-height:44px;font-size:14px" data-tpdel="${esc(x.id)}">Sil</button></li>`).join('')}</ul>` : '<p class="sub">Henüz ödeme girilmedi. Para aldıkça buraya yaz; kalan alacak kendiliğinden düşer.</p>'}
   <div class="row2"><div><label for="t-date">Alınan gün</label><input type="date" id="t-date" value="${today()}"></div>
-  <div><label for="t-amt">Tutar (TL)</label><input id="t-amt" inputmode="decimal" placeholder="Örn. 10.000"></div></div>
+  <div><label for="t-amt">Tutar (TL)</label><input id="t-amt" data-tutar inputmode="decimal" placeholder="Örn. 10.000"></div></div>
   <div class="row2"><div><label for="t-type">Nasıl</label><select id="t-type"><option value="cash">Nakit</option><option value="bank">Havale / EFT</option><option value="cheque">Çek</option></select></div>
   <div><label for="t-due">Çek vadesi</label><input type="date" id="t-due"></div></div>
   <label for="t-note">Not</label><input id="t-note" placeholder="İsteğe bağlı">
@@ -2271,6 +2314,7 @@ function tpayCard(tp) {
 function submitT() {
   const date = $('#t-date').value, a = parse($('#t-amt').value), type = $('#t-type').value;
   if (!date) return uyar('Tarih seçin', 't-date');
+  if (kurusFazla('t-amt')) return uyar(KURUS_MSG, 't-amt');
   if (!(r2(a) > 0) || !Number.isFinite(r2(a))) return uyar('En az 1 kuruş tutarında geçerli bir ödeme girin', 't-amt');
   yeniEkle('t', TP(), {id: uid(), date, amount: r2(a), type, due: type === 'cheque' ? ($('#t-due').value || null) : null, note: $('#t-note').value.trim() || null, party: AYRI() || null, partyVkn: VKN('ayriVkn') || null, created: stamp()});
   if (!save('Ödeme kaydedildi')) return;
@@ -2541,8 +2585,9 @@ function ayarDlg() {
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
 // Yalnızca menüden açılır. Eski görüldü işaretleri olduğu gibi kalır.
 function yeniliklerDlg() {
-  dialog(`<h3>Yenilikler · 26</h3>
+  dialog(`<h3>Yenilikler · 26.1</h3>
   <ul style="margin:6px 0 0;padding-left:18px">
+  <li>Tutar yazarken nokta kendiliğinden konur: 10000 yazınca 10.000 görünür. Kuruş için virgül kullan.</li>
   <li>Yarım yazdığın form artık silinmez: başka düğmeye basman ya da sekme değiştirmen yazdıklarını götürmez.</li>
   <li>Yedekler daha sağlam: art arda geri yükleme eski günlük yedekleri silmez, telefonda yer azalınca yeni kayıt engellenmez.</li>
   <li>Bir kayıt bozulursa sayfa boş kalmaz; yedeğe uygulamanın içinden dönebilirsin.</li>
@@ -2674,6 +2719,22 @@ function confirmDlg(title, text, ok, fn) {
 }
 const ARR = {h: 'harvests', e: 'expenses', p: 'payments', t: 'tpay'};
 
+const tutarSon = new WeakMap(), tutarNokta = new WeakSet(), tutarMi = x => !!(x && x.matches && x.matches('input[data-tutar]'));
+document.addEventListener('beforeinput', e => { const x = e.target; if (tutarMi(x)) tutarSon.set(x, {o: x.value, a: x.selectionStart ?? x.value.length, b: x.selectionEnd ?? x.value.length}); }, true);
+document.addEventListener('input', e => {
+  const x = e.target; if (!tutarMi(x)) return;
+  const v = x.value, yer = x.selectionStart ?? v.length, s = tutarSon.get(x) || {o: '', a: 0, b: 0}; tutarSon.delete(x);
+  const y = tutarYaz({...s, v, yer, tip: e.inputType || '', nokta: tutarNokta.has(x)});
+  tutarNokta[y.nokta ? 'add' : 'delete'](x); if (y.v === v) return;
+  /* İmleç, solunda aynı sayıda rakam (ve virgül) kalacak yere konur */
+  let n = y.n, k = 0; while (k < y.v.length && n > 0) if (y.v[k++] !== '.') n--;
+  if (e.inputType === 'deleteContentForward' && y.v[k] === '.') k++;
+  x.value = y.v; if (document.activeElement === x) x.setSelectionRange(k, k);
+}, true);
+document.addEventListener('focusout', e => { if (tutarMi(e.target)) tutarNokta.delete(e.target); }, true);
+/* 10,000 gibi üç haneli kuruş ne demek istendiği belli olmadan kaydedilmez */
+const kurusFazla = id => { const x = $('#' + id); if (!x || x.value === x.defaultValue) return false; const n = parse(x.value); return /,\d{3}/.test(x.value) || (Number.isFinite(n) && Math.abs(n - r2(n)) > 1e-7 * Math.max(1, Math.abs(n) / 1e6)); };
+const KURUS_MSG = 'Kuruş en fazla iki hane olur. On bin için 10000 yazman yeterli.';
 document.addEventListener('input', e => { if (e.target.id === 'h-kg' || e.target.id === 'h-price') calcH(); });
 document.addEventListener('submit', e => {
   e.preventDefault();
