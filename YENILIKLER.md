@@ -1,5 +1,11 @@
 # Yenilikler
 
+## Aralık 2026 · Sürüm 26.2
+
+- Hasat miktarı (kg) yazarken de binlik nokta kendiliğinden çıkar: 1250 yazınca 1.250 görünür. Küsurat için virgül kullanılır.
+- Virgülden sonra ikiden fazla hane yazılırsa uygulama kaydetmeden uyarır.
+- Kayıtların biçimi ve köprü kodu değişmedi.
+
 ## Aralık 2026 · Sürüm 26.1
 
 - Tutar yazarken binlik nokta kendiliğinden çıkar: 10000 yazınca 10.000 görünür. Masraf, tahsilat ve ikinci alıcının ödemesinde çalışır.

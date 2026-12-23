@@ -32,7 +32,7 @@ test('Yapıştırma ve tek parça gelen giriş', () => {
 });
 test('Belirsiz üç haneli kuruş binliğe çevrilmez, kayıtta durdurulur', () => {
   assert.equal(kutu().yaz('10.').cik().yaz('000').v, '10,000'); assert.equal(kutu().yaz('10,000').v, '10,000');
-  assert.equal(src.split("if (kurusFazla('").length - 1, 3);
+  assert.equal(src.split("if (kurusFazla('").length - 1, 4);
 });
 test('Bozuk metni düzeltmek tutarı büyütmez; ikinci virgül yazılmaz', () => {
   const k = kutu().ekle('12.50x', 'insertFromPaste'); assert.ok(Number.isNaN(k.n)); assert.equal(k.sil().v, '12,50');
@@ -55,4 +55,10 @@ test('Rastgele düzenlemede kutudaki nokta hep binliktir; rakam kaybolmaz', () =
       if (z < 6) { k.yaz(String(rnd(10))); assert.equal(k.v.replace(/[.,]/g, '').length, once.length + 1, k.v); } else if (z === 6) k.yaz('.'); else if (z === 7) k.yaz(','); else if (z === 8) k.sil(); else k.sec(rnd(k.v.length + 1));
       assert.equal(k.v, binlik(k.v.replace(/\./g, '')));
       const b = k.v.replace(/\./g, '').replace(',', '.'); if (/\d/.test(b)) assert.equal(k.n, Number(b), k.v); } }
+});
+test('Kilo kutusu da aynı kuralla çalışır: görünen, hesaplanan ve kaydedilen kilo aynıdır', () => {
+  assert.match(src, /id="h-kg" data-tutar [^\n]*esc\(binlik\(plain\(ed\.kg\)\)\)/);
+  assert.equal(src.split("kg = tutarOku($('#h-kg').value)").length - 1, 2); assert.ok(!src.includes("parse($('#h-kg').value)"));
+  assert.ok(src.includes("if (kurusFazla('h-kg')) return fail(KILO_MSG, 'h-kg');"));
+  for (const kg of [125.5, 1250, 1250.75, 26967, 1234.567]) assert.equal(tutarOku(binlik(String(kg).replace('.', ','))), kg);
 });

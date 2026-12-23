@@ -23,7 +23,7 @@ const parse = s => {
   return Number.isFinite(n) ? n : NaN;
 };
 const plain = n => n == null || n === '' ? '' : String(n).replace('.', ',');
-/* Tutar kutuları: yazarken binlik nokta konur (10000 → 10.000). Kural: kutuda ne görünüyorsa o kaydedilir.
+/* Tutar ve kilo kutuları: yazarken binlik nokta konur (10000 → 10.000). Kural: kutuda ne görünüyorsa o kaydedilir.
    Kutudaki noktalar her zaman binliktir. Elle yazılan nokta virgül olarak görünür (12.5 → 12,5); arkasından üçüncü rakam
    gelirse binliktir (10.000). Yapıştırılan metin de aynı biçime çevrilir; anlaşılmayan metne dokunulmaz, kayıtta hata verir. */
 const noktasiz = x => x.replace(/\./g, '');
@@ -1727,7 +1727,7 @@ function vHasat() {
   <form class="card" id="fh" novalidate>
     <h3>${ed ? 'Hasadı düzenle' : 'Yeni hasat'}${ib('hasat', !S.harvests.length)}</h3><p class="sub"${ix('hasat', !S.harvests.length)}>Miktarı ve fiyatı girin, kesinti düşülmüş net tutar kendiliğinden hesaplanır. Halci faturası gelince hasat faturadaki rakamlarla güncellenir.</p>
     <label for="h-date">Hasat tarihi</label><input type="date" id="h-date" value="${esc(ed ? ed.date : today())}">
-    <div class="row2"><div><label for="h-kg">Hasat miktarı (kg)</label><input id="h-kg" inputmode="decimal" placeholder="Örn. 125,5" value="${ed ? esc(plain(ed.kg)) : ''}"${invLinked ? ' disabled' : ''}></div>
+    <div class="row2"><div><label for="h-kg">Hasat miktarı (kg)</label><input id="h-kg" data-tutar inputmode="decimal" placeholder="Örn. 125,5" value="${ed ? esc(binlik(plain(ed.kg))) : ''}"${invLinked ? ' disabled' : ''}></div>
     <div><label for="h-price">Satış fiyatı (TL/kg)</label><input id="h-price" inputmode="decimal" placeholder="İsteğe bağlı" value="${esc(ed ? (ed.price ? plain(ed.price) : '') : (lastPrice ? num(lastPrice, lastPrice % 1 ? 2 : 0) : ''))}"${invLinked ? ' disabled' : ''}></div></div>
     ${invLinked ? '<p class="sub" role="note">Bu hasat faturaya bağlı. Kg ve fiyat, faturadaki brüt/net tutarların tutarlı kalması için düzenlenemez. Tarih ve diğer alanları değiştirebilirsiniz.</p>' : ''}
     <label for="h-kasa">Kasa</label><input id="h-kasa" inputmode="numeric" placeholder="İsteğe bağlı" value="${esc(ed && ed.kasa ? ed.kasa : '')}">
@@ -1851,7 +1851,7 @@ function calcH() {
     $('#h-net').innerHTML = TL(h.net) + '<small>Faturaya bağlı kayıtlı net tutar</small>';
     return;
   }
-  const kg = parse($('#h-kg').value), pr = parse($('#h-price').value), k = KES(), el = $('#h-net');
+  const kg = tutarOku($('#h-kg').value), pr = parse($('#h-price').value), k = KES(), el = $('#h-net');
   if (!(kg > 0)) { el.innerHTML = '—'; return; }
   if (keepHarvestNet(h, kg, pr > 0 ? pr : null)) {
     el.innerHTML = TL(h.net) + '<small>Kayıtlı net tutar</small>';
@@ -1861,8 +1861,9 @@ function calcH() {
   el.innerHTML = TL(r2(kg * pr * (1 - k / 100))) + `<small>Brüt ${TL(kg * pr)} · %${num(k, 1)} kesinti</small>`;
 }
 function submitH(ayri) {
-  const date = $('#h-date').value, kg = parse($('#h-kg').value), pr = parse($('#h-price').value);
+  const date = $('#h-date').value, kg = tutarOku($('#h-kg').value), pr = parse($('#h-price').value);
   if (!date) return fail('Tarih seçin.', 'h-date');
+  if (kurusFazla('h-kg')) return fail(KILO_MSG, 'h-kg');
   if (!(kg > 0)) return fail('Hasat miktarını girin.', 'h-kg');
   const area = $('#h-area').value.trim() || null, kime = $('#h-kime').value.trim() || null, dn = parse($('#h-donum').value), ks = parse($('#h-kasa').value), donum = dn > 0 ? dn : null, kasa = ks > 0 ? ks : null;
   const price = pr > 0 ? pr : null, net = price ? r2(kg * price * (1 - KES() / 100)) : 0;
@@ -2589,9 +2590,9 @@ function ayarDlg() {
 /* ---------- Örnek veriler: uygulamayı denemek için uydurma kayıtlar ---------- */
 // Yalnızca menüden açılır. Eski görüldü işaretleri olduğu gibi kalır.
 function yeniliklerDlg() {
-  dialog(`<h3>Yenilikler · 26.1</h3>
+  dialog(`<h3>Yenilikler · 26.2</h3>
   <ul style="margin:6px 0 0;padding-left:18px">
-  <li>Tutar yazarken nokta kendiliğinden konur: 10000 yazınca 10.000 görünür. Kuruş için virgül kullan.</li>
+  <li>Tutar ve hasat kilosu yazarken nokta kendiliğinden konur: 10000 yazınca 10.000 görünür. Kuruş ve küsurat için virgül kullan.</li>
   <li>Yarım yazdığın form artık silinmez: başka düğmeye basman ya da sekme değiştirmen yazdıklarını götürmez.</li>
   <li>Yedekler daha sağlam: art arda geri yükleme eski günlük yedekleri silmez, telefonda yer azalınca yeni kayıt engellenmez.</li>
   <li>Bir kayıt bozulursa sayfa boş kalmaz; yedeğe uygulamanın içinden dönebilirsin.</li>
@@ -2745,6 +2746,7 @@ document.addEventListener('focusout', e => { if (tutarMi(e.target)) tutarNokta.d
 /* 10,000 gibi üç haneli kuruş ne demek istendiği belli olmadan kaydedilmez */
 const kurusFazla = id => { const x = $('#' + id); if (!x || x.value === x.defaultValue) return false; const n = parse(x.value); return /,\d{3}/.test(x.value) || (Number.isFinite(n) && Math.abs(n - r2(n)) > 1e-7 * Math.max(1, Math.abs(n) / 1e6)); };
 const KURUS_MSG = 'Kuruş en fazla iki hane olur. On bin için 10000 yazman yeterli.';
+const KILO_MSG = 'Kiloda virgülden sonra en fazla iki hane olur. On bin kilo için 10000 yazman yeterli.';
 document.addEventListener('input', e => { if (e.target.id === 'h-kg' || e.target.id === 'h-price') calcH(); });
 document.addEventListener('submit', e => {
   e.preventDefault();
